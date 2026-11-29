@@ -70,17 +70,24 @@ func TestServerKeepAliveWaitsForIdle(t *testing.T) {
 		if _, err := server.Write([]byte("payload")); err != nil {
 			t.Fatal(err)
 		}
+		server.writeMu.Lock()
 		wire.Reset()
+		server.writeMu.Unlock()
 
 		time.Sleep(keepAlivePeriod / 2)
 		synctest.Wait()
-		if wire.Len() != 0 {
+		server.writeMu.Lock()
+		pending := wire.Len()
+		server.writeMu.Unlock()
+		if pending != 0 {
 			t.Fatal("server sent a keep-alive after a recent data write")
 		}
 
 		time.Sleep(keepAlivePeriod)
 		synctest.Wait()
+		server.writeMu.Lock()
 		packet, err := readPacket(&wire)
+		server.writeMu.Unlock()
 		if err != nil {
 			t.Fatalf("read first idle keep-alive: %v", err)
 		}
