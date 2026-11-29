@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"io"
 	"net"
-	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -60,86 +60,32 @@ func TestPacketStreamKeepAliveDoesNotDeadlockFullDuplex(t *testing.T) {
 	}
 }
 
-// Stock clients (before the async reply fix) answer keep-alives from their read loop under
-// the write lock. The server must not ping mid-transfer, or a mux connection deadlocks.
-func TestServerKeepAliveDoesNotDeadlockStockClient(t *testing.T) {
-	previousPeriod := keepAlivePeriod
-	keepAlivePeriod = 5 * time.Millisecond
-	defer func() { keepAlivePeriod = previousPeriod }()
-	clientConn, serverConn := net.Pipe()
-	defer clientConn.Close()
-	defer serverConn.Close()
-	server := newPacketStream(serverConn, serverConn, false)
-	defer server.Stop()
-	var clientWriteMu sync.Mutex
-	const totalLength = 4 * 1024 * 1024
-	go func() {
-		buffer := make([]byte, 32*1024)
-		for {
-			n, err := server.Read(buffer)
-			if err != nil {
-				return
-			}
-			if _, err = server.Write(buffer[:n]); err != nil {
-				return
-			}
-		}
-	}()
-	go func() {
-		chunk := bytes.Repeat([]byte{0x5a}, 24*1024)
-		for written := 0; written < totalLength; written += len(chunk) {
-			channel := String(packetChannel)
-			payload := RestBytes(chunk)
-			clientWriteMu.Lock()
-			err := writePacket(clientConn, configurationServerboundCustomPayload, &channel, &payload)
-			clientWriteMu.Unlock()
-			if err != nil {
-				return
-			}
-		}
-	}()
+func TestServerKeepAliveWaitsForIdle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var wire bytes.Buffer
+		server := newPacketStream(bytes.NewReader(nil), &wire, false)
+		defer server.Stop()
 
-	readDone := make(chan error, 1)
-	go func() {
-		received := 0
-		for received < totalLength {
-			packet, err := readPacket(clientConn)
-			if err != nil {
-				readDone <- err
-				return
-			}
-			switch packet.packetID {
-			case configurationClientboundCustomPayload:
-				payload, _, err := parseCustomPayload(packet)
-				if err != nil {
-					readDone <- err
-					return
-				}
-				received += len(payload)
-			case configurationKeepAlive:
-				var id Long
-				if err = packet.readFields(&id); err != nil {
-					readDone <- err
-					return
-				}
-				clientWriteMu.Lock()
-				err = writePacket(clientConn, configurationKeepAlive, &id)
-				clientWriteMu.Unlock()
-				if err != nil {
-					readDone <- err
-					return
-				}
-			}
-		}
-		readDone <- nil
-	}()
-
-	select {
-	case err := <-readDone:
-		if err != nil {
+		time.Sleep(keepAlivePeriod / 2)
+		if _, err := server.Write([]byte("payload")); err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("stock client deadlocked against server keep-alives")
-	}
+		wire.Reset()
+
+		time.Sleep(keepAlivePeriod / 2)
+		synctest.Wait()
+		if wire.Len() != 0 {
+			t.Fatal("server sent a keep-alive after a recent data write")
+		}
+
+		time.Sleep(keepAlivePeriod)
+		synctest.Wait()
+		packet, err := readPacket(&wire)
+		if err != nil {
+			t.Fatalf("read first idle keep-alive: %v", err)
+		}
+		if packet.packetID != configurationKeepAlive {
+			t.Fatalf("packet ID = %d, want keep-alive", packet.packetID)
+		}
+	})
 }
