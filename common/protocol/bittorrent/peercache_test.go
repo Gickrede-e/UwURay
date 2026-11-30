@@ -192,6 +192,7 @@ func TestMSEShaped(t *testing.T) {
 		{"too long", append(random, random[:1]...), false},
 		{"text", ascii[:300], false},
 		{"zero run", zeroRun, false},
+		{"tls client hello without sni", append([]byte{0x16, 0x03, 0x01}, random[:300]...), false},
 	}
 
 	for _, c := range cases {

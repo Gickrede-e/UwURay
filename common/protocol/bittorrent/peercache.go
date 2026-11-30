@@ -280,6 +280,10 @@ func mseShaped(b []byte) bool {
 	if len(b) < 96 || len(b) > 608 {
 		return false
 	}
+	// a TLS ClientHello without SNI (TLS to a bare IP) reaches here, and a resumed one is random enough to pass
+	if b[0] == 0x16 && b[1] == 3 {
+		return false
+	}
 	var seen [256]bool
 	distinct, zeros := 0, 0
 	for _, c := range b {
