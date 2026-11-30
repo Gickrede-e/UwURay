@@ -78,5 +78,20 @@ jobs:
           path: resources
           key: xray-geodat-
           enableCrossOsArchive: true
+      - name: Download missing geodata
+        shell: bash
+        run: |
+          mkdir -p resources
+          base=https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release
+          for file in geoip.dat geosite.dat; do
+            [ ! -s "resources/$file" ] || continue
+            curl -fsSL --retry 3 "$base/$file" -o "resources/$file"
+            expected=$(curl -fsSL --retry 3 "$base/$file.sha256sum" | awk '{print $1}')
+            actual=$(openssl dgst -sha256 -r "resources/$file" | awk '{print $1}')
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::Checksum mismatch for $file"
+              exit 1
+            fi
+          done
       - name: Test
         run: go test -timeout 1h -v ./...

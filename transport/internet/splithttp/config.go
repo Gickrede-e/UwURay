@@ -174,6 +174,9 @@ func (c *Config) GetNormalizedScStreamUpServerSecs() *RangeConfig {
 			To:   80,
 		}
 	}
+	if c.ScStreamUpServerSecs.To > 0 && c.ScStreamUpServerSecs.From < 1 {
+		return &RangeConfig{From: 1, To: c.ScStreamUpServerSecs.To}
+	}
 
 	return c.ScStreamUpServerSecs
 }
