@@ -9,6 +9,7 @@ import (
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/platform"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/stats"
@@ -39,8 +40,9 @@ var nonPeerPrefixes = []netip.Prefix{
 }
 
 // bridgeUser is the bridge account (Remnawave puts the user ID in the email). It carries other people's traffic
-// between nodes, so marking it would hit everyone behind the bridge
-const bridgeUser = "34"
+// between nodes, so marking it would hit everyone behind the bridge.
+// XRAY_BITTORRENT_BRIDGE overrides it; set empty, there is no bridge account
+var bridgeUser = platform.NewEnvFlag("xray.bittorrent.bridge").GetValue(func() string { return "34" })
 
 // EncryptedHeader is the result of SniffEncrypted. Its zero value is a peer cache hit.
 type EncryptedHeader struct {
