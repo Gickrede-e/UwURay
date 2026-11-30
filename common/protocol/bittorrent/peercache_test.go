@@ -271,3 +271,23 @@ func TestSniffHTTPStrength(t *testing.T) {
 		})
 	}
 }
+
+func TestBrowserRequestIsNoEvidence(t *testing.T) {
+	withPeers(t)
+	announce := func(user, userAgent string) (cached, marked bool) {
+		ctx := session.ContextWithContent(flow(user, net.TCPDestination(net.ParseAddress("203.0.113.93"), 8000)), &session.Content{Attributes: map[string]string{
+			":path": "/?info_hash=a&peer_id=b", ":bittorrent": "no_host", "user-agent": userAgent,
+		}})
+		h, err := SniffHTTP(ctx)
+		common.Must(err)
+		RememberPeer(ctx, h)
+		return peers.lookup(key(user, "203.0.113.93:8000"), time.Now())
+	}
+
+	if cached, marked := announce("browser", "Mozilla/5.0 (X11; Linux x86_64)"); cached || marked {
+		t.Fatalf("expected a browser request to be no evidence, got cached=%v marked=%v", cached, marked)
+	}
+	if cached, marked := announce("client", "qBittorrent/4.6.5"); !cached || !marked {
+		t.Fatalf("expected a client announce to mark the user and cache the tracker, got cached=%v marked=%v", cached, marked)
+	}
+}

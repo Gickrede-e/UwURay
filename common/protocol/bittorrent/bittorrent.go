@@ -15,6 +15,8 @@ type SniffHeader struct {
 	host string
 	// weak evidence (a lone uTP SYN, an HTTP request matched by User-Agent or LSD) is not enough to mark a user
 	weak bool
+	// an HTTP request sent by a browser: a web page can forge a tracker announce, so it is no evidence at all
+	browser bool
 }
 
 func (h *SniffHeader) Protocol() string {
@@ -189,10 +191,11 @@ func SniffHTTP(c context.Context) (*SniffHeader, error) {
 		// only a tracker announce (info_hash with peer_id) is strong; scrape, HTTP seeds, LSD and User-Agent matches are weak
 		path := strings.ToLower(content.Attributes[":path"])
 		weak := !strings.Contains(path, "info_hash=") || !strings.Contains(path, "peer_id=")
+		browser := strings.HasPrefix(content.Attributes["user-agent"], "Mozilla/")
 		if h == "no_host" {
-			return &SniffHeader{weak: weak}, nil
+			return &SniffHeader{weak: weak, browser: browser}, nil
 		}
-		return &SniffHeader{host: h, weak: weak}, nil
+		return &SniffHeader{host: h, weak: weak, browser: browser}, nil
 	}
 
 	return nil, errNotBittorrent

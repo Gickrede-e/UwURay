@@ -22,6 +22,8 @@ Users are told apart by email (client IP for inbounds without one). Accounts car
 - the bridge account `bridge_user`, which Xray sees as email `34` (its Remnawave user ID);
 - keys online from more than 8 IPs count as shared and are exempt from `bittorrent-mse`; this needs `"statsUserOnline": true` in the policy.
 
+A plain HTTP request with a browser `User-Agent` (starting with `Mozilla/`) is never evidence and its destination is not cached, so a web page cannot get a user marked.
+
 ## Usage with [Remnanode](https://github.com/remnawave/node)
 
 Set `CUSTOM_CORE_URL` in Remnanode:

@@ -263,8 +263,12 @@ func sharedKey(ctx context.Context, user string) bool {
 	return om != nil && om.Count() > sharedKeyIPs
 }
 
-// RememberPeer records a flow sniffed as bittorrent: caches its destination and counts it as evidence against its user
+// RememberPeer records a flow sniffed as bittorrent: caches its destination and counts it as evidence against its user.
+// Browser requests are ignored
 func RememberPeer(ctx context.Context, h *SniffHeader) {
+	if h.browser {
+		return
+	}
 	now := time.Now()
 	if user := userFromContext(ctx); user != "" && user != bridgeUser {
 		peers.evidence(user, targetFromContext(ctx).String(), h.weak, now)
