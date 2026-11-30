@@ -19,7 +19,7 @@ Besides plain signatures, sniffing reports encrypted BitTorrent, matched by a `"
 
 Users are told apart by email (client IP for inbounds without one). Accounts carrying other people's traffic are never marked:
 
-- the bridge account `bridge_user`, which Xray sees as email `34` (its Remnawave user ID). Set the `XRAY_BITTORRENT_BRIDGE` environment variable to use another email, or set it empty for no bridge account;
+- the bridge account `bridge_user`, which Xray sees as email `34` (its Remnawave user ID). Its flows are neither marked nor cached. Set the `XRAY_BITTORRENT_BRIDGE` environment variable to use another email, or set it empty for no bridge account;
 - keys online from more than 8 IPs count as shared and are exempt from `bittorrent-mse`; this needs `"statsUserOnline": true` in the policy.
 
 A plain HTTP request with a browser `User-Agent` (starting with `Mozilla/`) is never evidence and its destination is not cached, so a web page cannot get a user marked.

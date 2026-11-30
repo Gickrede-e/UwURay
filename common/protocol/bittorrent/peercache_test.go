@@ -133,6 +133,9 @@ func TestBridgeUserNeverMarked(t *testing.T) {
 	if _, err := SniffEncrypted(flow(bridgeUser, net.TCPDestination(net.ParseAddress("203.0.113.92"), 40000)), handshake); err == nil {
 		t.Fatal("expected the bridge user's encrypted flow to a new peer to pass")
 	}
+	if _, err := SniffEncrypted(flow(bridgeUser, net.TCPDestination(net.ParseAddress("203.0.113.91"), 6881)), handshake); err == nil {
+		t.Fatal("expected the bridge user's peers not to be cached")
+	}
 }
 
 func TestPeerFromContext(t *testing.T) {

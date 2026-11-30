@@ -40,8 +40,8 @@ var nonPeerPrefixes = []netip.Prefix{
 }
 
 // bridgeUser is the bridge account (Remnawave puts the user ID in the email). It carries other people's traffic
-// between nodes, so marking it would hit everyone behind the bridge.
-// XRAY_BITTORRENT_BRIDGE overrides it; set empty, there is no bridge account
+// between nodes, so marking it would hit everyone behind the bridge, and caching its peers would let one of them
+// make the others' traffic look like bittorrent. XRAY_BITTORRENT_BRIDGE overrides it; set empty, there is no bridge account
 var bridgeUser = platform.NewEnvFlag("xray.bittorrent.bridge").GetValue(func() string { return "34" })
 
 // EncryptedHeader is the result of SniffEncrypted. Its zero value is a peer cache hit.
@@ -266,15 +266,14 @@ func sharedKey(ctx context.Context, user string) bool {
 }
 
 // RememberPeer records a flow sniffed as bittorrent: caches its destination and counts it as evidence against its user.
-// Browser requests are ignored
+// Browser requests and flows of no user or of the bridge account are ignored
 func RememberPeer(ctx context.Context, h *SniffHeader) {
-	if h.browser {
+	user := userFromContext(ctx)
+	if h.browser || user == "" || user == bridgeUser {
 		return
 	}
 	now := time.Now()
-	if user := userFromContext(ctx); user != "" && user != bridgeUser {
-		peers.evidence(user, targetFromContext(ctx).String(), h.weak, now)
-	}
+	peers.evidence(user, targetFromContext(ctx).String(), h.weak, now)
 	if k, ok := peerFromContext(ctx); ok {
 		peers.add(k, now)
 	}
