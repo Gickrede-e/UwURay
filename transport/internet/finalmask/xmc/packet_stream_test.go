@@ -3,96 +3,92 @@ package xmc
 import (
 	"bytes"
 	"io"
-	"net"
 	"testing"
 	"testing/synctest"
 	"time"
 )
 
-// Mux uploads and downloads on one connection while the server echoes, so a client
-// keep-alive reply that waits behind a blocked upload would stall both directions.
 func TestPacketStreamKeepAliveDoesNotDeadlockFullDuplex(t *testing.T) {
-	previousPeriod := keepAlivePeriod
-	keepAlivePeriod = 5 * time.Millisecond
-	defer func() { keepAlivePeriod = previousPeriod }()
-	clientConn, serverConn := net.Pipe()
-	defer clientConn.Close()
-	defer serverConn.Close()
-	client := newPacketStream(clientConn, clientConn, true)
-	defer client.Stop()
-	server := newPacketStream(serverConn, serverConn, false)
-	defer server.Stop()
-	const totalLength = 4 * 1024 * 1024
-	go func() {
-		buffer := make([]byte, 32*1024)
-		for {
-			n, err := server.Read(buffer)
+	synctest.Test(t, func(t *testing.T) {
+		ids := latestProtocolVersion.configuration
+		var incoming bytes.Buffer
+		id := Long(42)
+		if err := writePacket(&incoming, ids.clientboundKeepAlive, &id); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeCustomPayload(&incoming, ids.clientboundCustomPayload, DefaultDataChannel, []byte("down")); err != nil {
+			t.Fatal(err)
+		}
+		wire, writer := io.Pipe()
+		defer wire.Close()
+		client := newTickStream(&incoming, writer, true, ids, DefaultDataChannel, DefaultPaddingChannel)
+		defer client.Stop()
+		if _, err := client.Write([]byte("up")); err != nil {
+			t.Fatal(err)
+		}
+		// The first tick blocks on the unread pipe until the download completes.
+		time.Sleep(tickInterval)
+		synctest.Wait()
+		timeout := time.AfterFunc(time.Second, func() { wire.CloseWithError(io.ErrNoProgress) })
+		defer timeout.Stop()
+
+		download := make([]byte, 4)
+		if _, err := io.ReadFull(client, download); err != nil || string(download) != "down" {
+			t.Fatalf("download = %q, err = %v", download, err)
+		}
+		for _, channel := range []string{DefaultDataChannel, DefaultPaddingChannel} {
+			packet, err := readPacket(wire)
 			if err != nil {
-				return
+				t.Fatal(err)
 			}
-			if _, err = server.Write(buffer[:n]); err != nil {
-				return
-			}
-		}
-	}()
-	go func() {
-		chunk := bytes.Repeat([]byte{0x5a}, 32*1024)
-		for written := 0; written < totalLength; written += len(chunk) {
-			if _, err := client.Write(chunk); err != nil {
-				return
+			payload, ok, err := parseCustomPayload(packet, channel)
+			if err != nil || !ok || packet.packetID != ids.serverboundCustomPayload || len(payload) == 0 {
+				t.Fatalf("expected payload on %s, got %v, err = %v", channel, packet, err)
 			}
 		}
-	}()
-
-	readDone := make(chan error, 1)
-	go func() {
-		_, err := io.CopyN(io.Discard, client, totalLength)
-		readDone <- err
-	}()
-
-	select {
-	case err := <-readDone:
+		reply, err := readPacket(wire)
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("full-duplex stream deadlocked")
-	}
+		var echoed Long
+		if err := reply.readFields(&echoed); err != nil || reply.packetID != ids.serverboundKeepAlive || echoed != id {
+			t.Fatalf("unexpected keep-alive reply %v, err = %v", reply, err)
+		}
+	})
 }
 
 func TestServerKeepAliveWaitsForIdle(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		ids := latestProtocolVersion.configuration
 		var wire bytes.Buffer
-		server := newPacketStream(bytes.NewReader(nil), &wire, false)
+		server := newTickStream(bytes.NewReader(nil), &wire, false, ids, DefaultDataChannel, DefaultPaddingChannel)
 		defer server.Stop()
+		countKeepAlives := func() int {
+			synctest.Wait()
+			count := 0
+			for wire.Len() > 0 {
+				packet, err := readPacket(&wire)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if packet.packetID == ids.clientboundKeepAlive {
+					count++
+				}
+			}
+			return count
+		}
 
 		time.Sleep(keepAlivePeriod / 2)
 		if _, err := server.Write([]byte("payload")); err != nil {
 			t.Fatal(err)
 		}
-		server.writeMu.Lock()
-		wire.Reset()
-		server.writeMu.Unlock()
-
 		time.Sleep(keepAlivePeriod / 2)
-		synctest.Wait()
-		server.writeMu.Lock()
-		pending := wire.Len()
-		server.writeMu.Unlock()
-		if pending != 0 {
-			t.Fatal("server sent a keep-alive after a recent data write")
+		if got := countKeepAlives(); got != 0 {
+			t.Fatalf("got %d keep-alives after recent data, want 0", got)
 		}
-
 		time.Sleep(keepAlivePeriod)
-		synctest.Wait()
-		server.writeMu.Lock()
-		packet, err := readPacket(&wire)
-		server.writeMu.Unlock()
-		if err != nil {
-			t.Fatalf("read first idle keep-alive: %v", err)
-		}
-		if packet.packetID != configurationKeepAlive {
-			t.Fatalf("packet ID = %d, want keep-alive", packet.packetID)
+		if got := countKeepAlives(); got != 1 {
+			t.Fatalf("got %d keep-alives during idle padding, want 1", got)
 		}
 	})
 }

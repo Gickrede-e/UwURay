@@ -11,8 +11,7 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/platform"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/stats"
+	"github.com/xtls/xray-core/core/runtime"
 )
 
 // Recognition of encrypted BitTorrent, which no signature can see:
@@ -253,15 +252,11 @@ func peerFromContext(ctx context.Context) (peerKey, bool) {
 // sharedKey reports whether the user's key is online from more client IPs than one person uses.
 // It relies on the "statsUserOnline" policy; without it no key is considered shared.
 func sharedKey(ctx context.Context, user string) bool {
-	instance := core.FromContext(ctx)
-	if instance == nil {
+	instance := runtime.FromContext(ctx)
+	if instance == nil || instance.Stats == nil {
 		return false
 	}
-	sm, _ := instance.GetFeature(stats.ManagerType()).(stats.Manager)
-	if sm == nil {
-		return false
-	}
-	om := sm.GetOnlineMap("user>>>" + user + ">>>online")
+	om := instance.Stats.GetOnlineMap("user>>>" + user + ">>>online")
 	return om != nil && om.Count() > sharedKeyIPs
 }
 

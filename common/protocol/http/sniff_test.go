@@ -2,6 +2,7 @@ package http_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/xtls/xray-core/common"
@@ -39,6 +40,15 @@ func TestHTTPHeaders(t *testing.T) {
 				"first_name=John",
 			domain: "",
 			err:    true,
+		},
+		{
+			input:  "GET /foo.php HTTP/1.1\r\nUser-Agent: curl/8.0\r\nContent-Length: 15\r\n\r\nHost: localhost",
+			domain: "",
+			err:    true,
+		},
+		{
+			input:  "POST /foo.php HTTP/1.1\r\nHost: example.com\r\nContent-Length: 15\r\n\r\nHost: localhost",
+			domain: "example.com",
 		},
 		{
 			input:  "GET /tutorials/other/top-20-mysql-best-practices/ HTTP/1.1",
@@ -136,6 +146,7 @@ func TestHTTPHeaders(t *testing.T) {
 				continue
 			}
 
+			headerEnd := strings.Index(test.input, "\r\n\r\n") + len("\r\n\r\n")
 			piece := make([]byte, 0, len(test.input))
 			for i := 0; i < len(test.input); i++ {
 				b := test.input[i]
@@ -143,7 +154,7 @@ func TestHTTPHeaders(t *testing.T) {
 
 				header, err := SniffHTTP(piece, context.TODO())
 
-				if i == len(test.input)-1 {
+				if len(piece) >= headerEnd {
 					if err != nil {
 						t.Errorf("Expect no error but actually %s in test %v", err.Error(), test)
 						continue

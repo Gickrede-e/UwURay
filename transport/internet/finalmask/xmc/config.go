@@ -1,12 +1,14 @@
 package xmc
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"time"
 
+	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 // maxPaddingDelayMilliseconds keeps the millisecond value convertible to a
@@ -30,12 +32,66 @@ func (c *Config) wrapClientAuth() (*yggdrasilAuth, error) {
 	)
 }
 
-func (c *Config) WrapConnClient(conn net.Conn, dest *net.Destination, dialer *finalmask.Dialer) (net.Conn, error) {
+// gameVersion resolves an explicitly configured protocol row. A configured
+// value has to be a known row, because a guessed packet id breaks the login in a
+// way that looks like a network failure.
+func (c *Config) gameVersion() (protocolVersion, error) {
+	if err := ValidateProtocolVersion(c.ProtocolVersion); err != nil {
+		return protocolVersion{}, err
+	}
+	if c.ProtocolVersion == 0 {
+		return latestProtocolVersion, nil
+	}
+	version, _ := protocolVersionByNumber(Varint(c.ProtocolVersion))
+	return version, nil
+}
+
+// clientProtocol resolves the row the client advertises in its handshake. A
+// configured protocol_version is used as-is; zero asks the peer for its status,
+// because a vanilla server rejects a client that names another version, and the
+// status response carries the version its login expects.
+//
+// The probe is cached per destination, so a normal connection pays it once in a
+// while rather than on every dial. A peer that does not answer status (or is
+// behind another transport) falls back to the newest row, which is what a
+// client of the newest release sends.
+func (c *Config) clientProtocol(ctx context.Context, dest *net.Destination, dialer *internet.MaskDialer) (protocolVersion, error) {
+	if err := ValidateProtocolVersion(c.ProtocolVersion); err != nil {
+		return protocolVersion{}, err
+	}
+	if c.ProtocolVersion != 0 {
+		return c.gameVersion()
+	}
+
+	number, name, err := detectProtocolVersion(ctx, dest, c.Hostname, dialer)
+	if err != nil {
+		if ctx.Err() != nil {
+			return protocolVersion{}, ctx.Err()
+		}
+		errors.LogWarning(ctx, "XMC: cannot detect the peer's protocol version (", err, "), advertising ", latestProtocolVersion.name, " (", latestProtocolVersion.number, "); set protocolVersion to pin it")
+		return latestProtocolVersion, nil
+	}
+	version, ok := protocolVersionByNumber(number)
+	if !ok {
+		return protocolVersion{}, fmt.Errorf("the peer reports Minecraft %q (protocol %d), which is not in the supported table (%s); set protocolVersion to override the detection", name, number, protocolVersionRange())
+	}
+	return version, nil
+}
+
+func (c *Config) WrapConnClient(ctx context.Context, conn net.Conn, dest *net.Destination, dialer *internet.MaskDialer) (net.Conn, error) {
 	profiles, err := profilesFromConfig(c.Profiles)
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
 	}
 	paddingSchedule, err := c.paddingSchedule(true)
+	if err != nil {
+		return nil, fmt.Errorf("minecraft finalmask: %w", err)
+	}
+	dataChannel, paddingChannel, err := c.ChannelIDs()
+	if err != nil {
+		return nil, fmt.Errorf("minecraft finalmask: %w", err)
+	}
+	protocol, err := c.clientProtocol(ctx, dest, dialer)
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
 	}
@@ -56,7 +112,7 @@ func (c *Config) WrapConnClient(conn net.Conn, dest *net.Destination, dialer *fi
 		rsaPublicKey = c.RsaPublicKey
 	}
 
-	cc, err := newClientConn(conn, profiles, c.Password, rsaPublicKey, c.Hostname, paddingSchedule, auth)
+	cc, err := newClientConn(ctx, dialer.Owner(), conn, protocol, profiles, c.Password, rsaPublicKey, c.Hostname, paddingSchedule, auth, dataChannel, paddingChannel)
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
 	}
@@ -64,7 +120,7 @@ func (c *Config) WrapConnClient(conn net.Conn, dest *net.Destination, dialer *fi
 	return cc, nil
 }
 
-func (c *Config) WrapConnServer(conn net.Conn) (net.Conn, error) {
+func (c *Config) WrapConnServer(ctx context.Context, conn net.Conn) (net.Conn, error) {
 	profiles, err := profilesFromConfig(c.Profiles)
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
@@ -73,10 +129,21 @@ func (c *Config) WrapConnServer(conn net.Conn) (net.Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
 	}
+	dataChannel, paddingChannel, err := c.ChannelIDs()
+	if err != nil {
+		return nil, fmt.Errorf("minecraft finalmask: %w", err)
+	}
 
-	var verifier *yggdrasilVerifier
+	var (
+		verifier       *yggdrasilVerifier
+		yggdrasilAllow map[UUID]string
+	)
 	if c.Yggdrasil != nil {
 		verifier, err = yggdrasilVerifierFor(c.Yggdrasil.Api)
+		if err != nil {
+			return nil, fmt.Errorf("minecraft finalmask: %w", err)
+		}
+		yggdrasilAllow, err = yggdrasilAllowFromConfig(c.Yggdrasil.Allow)
 		if err != nil {
 			return nil, fmt.Errorf("minecraft finalmask: %w", err)
 		}
@@ -85,7 +152,15 @@ func (c *Config) WrapConnServer(conn net.Conn) (net.Conn, error) {
 		return nil, fmt.Errorf("minecraft finalmask: empty profiles")
 	}
 
-	cc, err := wrapConnServer(conn, profiles, c.Password, c.RsaPrivateKey, c.RsaPublicKey, paddingSchedule, verifier)
+	// The server presents one release: its status reports it and its login
+	// rejects every other protocol version, exactly like the vanilla server it
+	// imitates. Zero selects the newest row.
+	protocol, err := c.gameVersion()
+	if err != nil {
+		return nil, fmt.Errorf("minecraft finalmask: %w", err)
+	}
+
+	cc, err := wrapConnServer(ctx, conn, protocol, profiles, c.Password, c.RsaPrivateKey, c.RsaPublicKey, paddingSchedule, verifier, yggdrasilAllow, dataChannel, paddingChannel)
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
 	}

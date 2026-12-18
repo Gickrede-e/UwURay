@@ -5,13 +5,12 @@ import (
 	"maps"
 	"slices"
 
+	routing_session "github.com/xtls/xray-core/app/router/session"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/protocol/bittorrent"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/routing"
-	routing_session "github.com/xtls/xray-core/features/routing/session"
-	"github.com/xtls/xray-core/transport"
 )
 
 type protocolBlocker interface {
@@ -23,11 +22,7 @@ type udpFilter struct {
 	route  routing_session.Context
 }
 
-func (d *DefaultDispatcher) filterUDP(ctx context.Context, link *transport.Link, ob *session.Outbound) {
-	router, ok := d.router.(protocolBlocker)
-	if !ok {
-		return
-	}
+func filterUDP(ctx context.Context, link *buf.Link, ob *session.Outbound, router protocolBlocker) {
 	reader, ok := link.Reader.(*cachedReader)
 	content := session.ContentFromContext(ctx)
 	if !ok || content == nil || !content.SniffingRequest.Enabled || content.SniffingRequest.MetadataOnly {
@@ -39,7 +34,7 @@ func (d *DefaultDispatcher) filterUDP(ctx context.Context, link *transport.Link,
 	snapshot := *content
 	snapshot.Protocol = "bittorrent"
 	snapshot.Attributes = maps.Clone(content.Attributes)
-	route := routing_session.Context{Outbound: &outbound, Content: &snapshot}
+	route := routing_session.Context{Ctx: ctx, Outbound: &outbound, Content: &snapshot}
 	if inbound := session.InboundFromContext(ctx); inbound != nil {
 		in := *inbound
 		if in.User != nil {
@@ -47,6 +42,7 @@ func (d *DefaultDispatcher) filterUDP(ctx context.Context, link *transport.Link,
 			in.User = &user
 		}
 		route.Inbound = &in
+		route.Ctx = session.ContextWithInbound(ctx, &in)
 	}
 	filter := &udpFilter{router: router, route: route}
 	reader.udpFilter = filter
@@ -70,13 +66,13 @@ func (f *udpFilter) filter(mb buf.MultiBuffer, remember bool) buf.MultiBuffer {
 			content.Attributes = nil
 			route.Content = &content
 		}
+		route.Ctx = session.ContextWithContent(route.Ctx, route.Content)
+		route.Ctx = session.ContextWithOutbounds(route.Ctx, []*session.Outbound{route.Outbound})
 		if !f.router.IsProtocolBlocked(&route) {
 			return false
 		}
 		if remember {
-			ctx := session.ContextWithInbound(context.Background(), route.Inbound)
-			ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{route.Outbound})
-			bittorrent.RememberPeer(ctx, h)
+			bittorrent.RememberPeer(route.Ctx, h)
 		}
 		b.Release()
 		return true

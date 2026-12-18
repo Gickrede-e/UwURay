@@ -929,6 +929,9 @@ func (c *XDNS) Build() (proto.Message, error) {
 				return nil, err
 			}
 			quicConfig = proto.(*internet.QuicParams)
+			if quicConfig.Congestion == "brutal" {
+				return nil, errors.New(`XDNS: "brutal" is for Hysteria, use "force-brutal", "bbr" or "reno"`)
+			}
 		}
 		for j := range c.Resolvers[i].Addrs {
 			var u *url.URL
@@ -975,6 +978,19 @@ type XMC struct {
 	// NoPadding disables padding. An explicit empty "paddings" array means the
 	// same; an absent one keeps the built-in preset.
 	NoPadding bool `json:"noPadding,omitempty"`
+	// Custom payload channels that carry the tunnel byte stream and the startup
+	// padding. Both ends must use the same pair; empty keeps the defaults
+	// (xmc:data / xmc:pad). Vanilla's "minecraft" namespace is rejected.
+	DataChannel    string `json:"dataChannel,omitempty"`
+	PaddingChannel string `json:"paddingChannel,omitempty"`
+	// Minecraft release the mask presents, for example 777 for 26.3. On the
+	// client this is the version its handshake advertises: zero detects it from
+	// the peer's status response (cached per destination) and falls back to the
+	// newest version the mask knows. On the server this is the release it
+	// imitates: the status response reports it and a client that names any other
+	// protocol version is rejected the way a vanilla server rejects it. Zero
+	// selects the newest version.
+	ProtocolVersion uint32 `json:"protocolVersion,omitempty"`
 }
 
 type XMCPaddingTurn struct {
@@ -985,6 +1001,34 @@ type XMCPaddingTurn struct {
 	// it reproduces. The sending side samples the range, the peer spends its
 	// minimum, and nothing pauses after the last turn.
 	Delay string `json:"delay,omitempty"`
+}
+
+// buildYggdrasilAllow normalizes the UUID allow list. The UUID is the only
+// matched field, so entries are parsed into their 16-byte form here and a
+// malformed one fails the configuration instead of a login later. Duplicates
+// keep the first entry, which also keeps its name.
+func buildYggdrasilAllow(entries []XMCYggdrasilAllow) ([]*xmc.YggdrasilAllow, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+
+	seen := make(map[googleuuid.UUID]struct{}, len(entries))
+	allow := make([]*xmc.YggdrasilAllow, 0, len(entries))
+	for i, entry := range entries {
+		parsed, err := googleuuid.Parse(entry.UUID)
+		if err != nil {
+			return nil, fmt.Errorf("minecraft yggdrasil allow %d: invalid UUID %q: %w", i, entry.UUID, err)
+		}
+		if _, duplicate := seen[parsed]; duplicate {
+			continue
+		}
+		seen[parsed] = struct{}{}
+		allow = append(allow, &xmc.YggdrasilAllow{
+			Uuid: append([]byte(nil), parsed[:]...),
+			Name: entry.Name,
+		})
+	}
+	return allow, nil
 }
 
 // XMCYggdrasil enables third-party login through a Yggdrasil API server such
@@ -998,6 +1042,17 @@ type XMCYggdrasil struct {
 	Password string `json:"password"`
 	// Optional player name, required when the account owns several players.
 	Player string `json:"player"`
+	// UUID allow list, same shape as vanilla's whitelist.json. Empty or absent
+	// keeps the API open to every player it verifies; a non-empty list is a
+	// strict whitelist, and a verified player whose UUID is not in it is
+	// rejected with multiplayer.disconnect.not_whitelisted. The name is for
+	// logs only and is never matched.
+	Allow []XMCYggdrasilAllow `json:"allow,omitempty"`
+}
+
+type XMCYggdrasilAllow struct {
+	UUID string `json:"uuid"`
+	Name string `json:"name,omitempty"`
 }
 
 type XMCProfile struct {
@@ -1040,7 +1095,21 @@ func (c *XMC) Build() (proto.Message, error) {
 	if noPadding && len(c.Paddings) > 0 {
 		return nil, fmt.Errorf("minecraft padding: noPadding and paddings are exclusive")
 	}
-	config := &xmc.Config{Hostname: c.Hostname, NoPadding: noPadding}
+	if err := xmc.ValidateProtocolVersion(c.ProtocolVersion); err != nil {
+		return nil, fmt.Errorf("minecraft protocolVersion: %w", err)
+	}
+	config := &xmc.Config{
+		Hostname:        c.Hostname,
+		NoPadding:       noPadding,
+		DataChannel:     c.DataChannel,
+		PaddingChannel:  c.PaddingChannel,
+		ProtocolVersion: c.ProtocolVersion,
+	}
+	dataChannel, paddingChannel, channelErr := config.ChannelIDs()
+	if channelErr != nil {
+		return nil, fmt.Errorf("minecraft channels: %w", channelErr)
+	}
+	config.DataChannel, config.PaddingChannel = dataChannel, paddingChannel
 	for i, turn := range c.Paddings {
 		minimum, maximum, err := ParseRangeString(turn.Length)
 		if err != nil {
@@ -1099,11 +1168,17 @@ func (c *XMC) Build() (proto.Message, error) {
 			return nil, fmt.Errorf("invalid minecraft yggdrasil player: %q", c.Yggdrasil.Player)
 		}
 
+		allow, err := buildYggdrasilAllow(c.Yggdrasil.Allow)
+		if err != nil {
+			return nil, err
+		}
+
 		yggdrasil = &xmc.Yggdrasil{
 			Api:      strings.TrimSuffix(c.Yggdrasil.API, "/"),
 			Username: c.Yggdrasil.Username,
 			Password: c.Yggdrasil.Password,
 			Player:   c.Yggdrasil.Player,
+			Allow:    allow,
 		}
 	} else if len(c.Profiles) == 0 {
 		return nil, fmt.Errorf("minecraft profiles are required")

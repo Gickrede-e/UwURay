@@ -8,28 +8,25 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/protocol/bittorrent"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
 )
 
-type udpPeerRouter struct{ routing.Router }
+type udpPeerRouter struct{}
 
 func TestUDPTrackerHTTPRequiresOneDatagram(t *testing.T) {
 	const first, second = "GET /?info_hash=a&", "peer_id=b HTTP/1.1\r\n\r\n"
 	target := net.UDPDestination(net.LocalHostIP, 51413)
 	other := net.UDPDestination(net.LocalHostIP, 51414)
-	ctx := context.WithValue(context.Background(), core.XrayKey(1), new(core.Instance))
-	ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: target}})
+	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{Target: target}})
 	sniff := func(packets buf.MultiBuffer) (SniffResult, error) {
 		flow := session.ContextWithContent(ctx, &session.Content{})
 		reader := &cachedReader{cache: packets}
-		return newSniffer(flow, reader).Sniff(flow, []byte(first+second), net.Network_UDP)
+		return newSniffer(nil, reader, target).Sniff(flow, []byte(first+second), net.Network_UDP)
 	}
 
 	for _, peer := range []net.Destination{target, other} {
@@ -72,9 +69,8 @@ func TestUDPFilterOnlyAttributesClientEvidenceToActualPeer(t *testing.T) {
 		return buf.MultiBuffer{udpDHT(other), keep}
 	}
 	var replies buf.MultiBufferContainer
-	link := &transport.Link{Reader: &cachedReader{cache: batch()}, Writer: &replies}
-	dispatcher := DefaultDispatcher{router: udpPeerRouter{}}
-	dispatcher.filterUDP(ctx, link, outbound)
+	link := &buf.Link{Reader: &cachedReader{cache: batch()}, Writer: &replies}
+	filterUDP(ctx, link, outbound, udpPeerRouter{})
 
 	encrypted := make([]byte, 128)
 	rand.NewChaCha8([32]byte{1}).Read(encrypted)
@@ -119,11 +115,10 @@ func TestUDPOverrideKeepsDomainExceptionLocalToOriginalPeer(t *testing.T) {
 	target := net.UDPDestination(net.DomainAddress("allowed.example"), 51414)
 	content := &session.Content{SniffingRequest: session.SniffingRequest{Enabled: true}}
 	ctx := session.ContextWithContent(context.Background(), content)
-	dispatcher := DefaultDispatcher{router: udpPeerRouter{}}
 	for _, attrs := range []map[string]string{nil, {"host": "allowed.example"}} {
 		content.Attributes = attrs
-		link := &transport.Link{Reader: &cachedReader{cache: buf.MultiBuffer{udpDHT(original), udpDHT(other)}}}
-		dispatcher.filterUDP(ctx, link, &session.Outbound{OriginalTarget: original, Target: target})
+		link := &buf.Link{Reader: &cachedReader{cache: buf.MultiBuffer{udpDHT(original), udpDHT(other)}}}
+		filterUDP(ctx, link, &session.Outbound{OriginalTarget: original, Target: target}, udpPeerRouter{})
 		reader := buf.EndpointOverrideReader{Reader: link.Reader, OriginalDest: original.Address, Dest: target.Address}
 
 		got, err := reader.ReadMultiBuffer()
@@ -146,9 +141,8 @@ func TestFullyFilteredUDPReadsReturnTimeout(t *testing.T) {
 	next.MultiBuffer = buf.MultiBuffer{udpDHT(target)}
 	reader := &cachedReader{cache: buf.MultiBuffer{udpDHT(target)}, reader: next}
 	content := &session.Content{SniffingRequest: session.SniffingRequest{Enabled: true}}
-	dispatcher := DefaultDispatcher{router: udpPeerRouter{}}
 	ctx := session.ContextWithContent(context.Background(), content)
-	dispatcher.filterUDP(ctx, &transport.Link{Reader: reader}, &session.Outbound{Target: target})
+	filterUDP(ctx, &buf.Link{Reader: reader}, &session.Outbound{Target: target}, udpPeerRouter{})
 
 	for _, source := range []string{"cached", "subsequent"} {
 		got, err := reader.ReadMultiBufferTimeout(time.Second)
