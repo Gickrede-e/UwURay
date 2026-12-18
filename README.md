@@ -13,6 +13,34 @@ UwURay is a fork of [Xray-core](https://github.com/XTLS/Xray-core) with a few cu
 - Added a workflow to build Linux binaries for releases
 - Allowed VLESS/Trojan outbounds without encryption
 
+### Upgrading from the November 2026 fork
+
+Upgrade both ends of XMC and XDrive connections together. Their wire formats changed. Move legacy `vnext` or `servers` entries into the outbound's flat `settings`. For VLESS and VMess, replace outbound `mux` with `settings.multiplex`. The connection limits are now `maxInnerConns` and `xudpMaxInnerConns`.
+
+Go integrations need to migrate imports from the removed `features` tree. Upstream also removed `bytespool.GetPool`. Use `bytespool.Alloc` and `bytespool.Free` and request the full size you need. The minimum allocation dropped from 2048 to 1024 bytes.
+
+#### XMC with Yggdrasil
+
+Yggdrasil authenticates players. The client also checks the server's public key before joining a session. Use the final HTTPS API URL on both ends. Redirects, embedded credentials, query strings and fragments are rejected.
+
+Generate a persistent RSA key pair once on the server. Run these commands in an empty private directory with OpenSSL 3.
+
+```sh
+umask 077
+openssl genrsa -out xmc.pem 3072
+openssl rsa -in xmc.pem -traditional -outform DER | openssl base64 -A -out xmc-private.b64
+openssl rsa -in xmc.pem -pubout -outform DER | openssl base64 -A -out xmc-public.b64
+```
+
+In the `settings` of the `xmc` TCP mask, put the file contents in the following fields alongside `yggdrasil`.
+
+| Side | Field | Value |
+| --- | --- | --- |
+| Server | `rsaPrivateKey` | `xmc-private.b64` (base64 PKCS#1 DER) |
+| Client | `rsaPublicKey` | `xmc-public.b64` (base64 PKIX DER) |
+
+Keep `xmc.pem` and `xmc-private.b64` on the server. Distribute the public key over a trusted channel. Only clients set `yggdrasil.username` and `yggdrasil.password`. Old unpinned Yggdrasil configurations will fail validation. Password-based XMC without Yggdrasil keeps its existing key derivation.
+
 ### BitTorrent over UDP
 
 The `bittorrent` detector recognizes the [UDP signatures used by VNM](https://github.com/lib4u/vnm/blob/4a1926a7df0105fdd054666cf7b1a06926762c0c/internal/infrastructure/nftables/render_p2p.go#L49-L68) for uTP connection requests, DHT messages and UDP tracker connect requests. Data packets alone cannot identify an established uTP transfer.
