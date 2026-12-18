@@ -3,6 +3,9 @@ package bittorrent
 import (
 	"encoding/binary"
 	"testing"
+
+	"github.com/xtls/xray-core/common/buf"
+	"github.com/xtls/xray-core/common/net"
 )
 
 // utpPacket builds the fixed 20-byte header defined by BEP 29.
@@ -75,6 +78,52 @@ func TestSniffUTP(t *testing.T) {
 }
 
 var dhtQuery = []byte("d1:ad2:id20:abcdefghij0123456789e1:q4:ping1:t2:aa1:y1:qe")
+
+func TestSniffUDPBatch(t *testing.T) {
+	target := net.UDPDestination(net.LocalHostIP, 443)
+	other := net.UDPDestination(net.LocalHostIP, 444)
+	syn := buf.FromBytes(utpPacket(4, 0, 0))
+	query := buf.FromBytes(dhtQuery)
+	foreign := buf.FromBytes(dhtQuery)
+	foreign.UDP = &other
+	unknown := buf.FromBytes([]byte("?"))
+	tracker := buf.FromBytes([]byte{0, 0, 4, 0x17, 0x27, 0x10, 0x19, 0x80, 0, 0, 0, 0, 1, 2, 3, 4})
+	tracker.UDP = &target
+	split := buf.MultiBuffer{buf.FromBytes(tracker.Bytes()[:8]), buf.FromBytes(tracker.Bytes()[8:])}
+
+	for _, tc := range []struct {
+		name   string
+		batch  buf.MultiBuffer
+		budget int32
+		match  bool
+		weak   bool
+	}{
+		{"empty", nil, 128, false, false},
+		{"SYN then DHT", buf.MultiBuffer{syn, query}, 128, true, false},
+		{"repeated SYN", buf.MultiBuffer{syn, syn}, 128, true, true},
+		{"foreign DHT", buf.MultiBuffer{unknown, foreign}, 128, false, false},
+		{"mixed targets after SYN", buf.MultiBuffer{syn, foreign}, 128, false, false},
+		{"mixed targets after tracker", buf.MultiBuffer{tracker, foreign}, 128, false, false},
+		{"split tracker", split, 128, false, false},
+		{"no budget", buf.MultiBuffer{tracker}, 0, false, false},
+		{"tracker ends at budget", buf.MultiBuffer{unknown, tracker}, 17, true, false},
+		{"tracker exceeds budget", buf.MultiBuffer{unknown, tracker}, 16, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, err := SniffUDPBatch(tc.batch, target, tc.budget)
+
+			if !tc.match {
+				if h != nil || err == nil {
+					t.Fatalf("expected no match, got %v, %v", h, err)
+				}
+				return
+			}
+			if err != nil || h == nil || h.Protocol() != "bittorrent" || h.weak != tc.weak {
+				t.Fatalf("want bittorrent weak=%t, got %v, %v", tc.weak, h, err)
+			}
+		})
+	}
+}
 
 func TestSniffDHT(t *testing.T) {
 	cases := []struct {

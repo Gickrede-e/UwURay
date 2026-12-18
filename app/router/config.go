@@ -16,6 +16,8 @@ type Rule struct {
 	Balancer  *Balancer
 	Condition Condition
 	Webhook   *WebhookNotifier
+
+	protocolConditions ConditionChan
 }
 
 func (r *Rule) GetTag(user string) (string, error) {
@@ -31,7 +33,16 @@ func (r *Rule) Apply(ctx routing.Context) bool {
 }
 
 func (rr *RoutingRule) BuildCondition() (Condition, error) {
+	rule, err := rr.buildRule()
+	if err != nil {
+		return nil, err
+	}
+	return rule.Condition, nil
+}
+
+func (rr *RoutingRule) buildRule() (*Rule, error) {
 	conds := NewConditionChan()
+	rule := &Rule{Tag: rr.GetTag(), RuleTag: rr.GetRuleTag(), Condition: conds}
 
 	if len(rr.LocalOs) > 0 {
 		conds.Add(NewLocalOSMatcher(rr.LocalOs))
@@ -77,6 +88,11 @@ func (rr *RoutingRule) BuildCondition() (Condition, error) {
 		conds.Add(&AttributeMatcher{configuredKeys})
 	}
 
+	// Keep the cheap conditions of static protocol rules for packet checks before DNS or process lookups.
+	if rule.Tag != "" && len(rr.Protocol) > 0 {
+		rule.protocolConditions = *conds
+	}
+
 	if len(rr.Ip) > 0 {
 		cond, err := NewIPMatcher(rr.Ip, MatcherAsType_Target)
 		if err != nil {
@@ -118,7 +134,7 @@ func (rr *RoutingRule) BuildCondition() (Condition, error) {
 		return nil, errors.New("this rule has no effective fields")
 	}
 
-	return conds, nil
+	return rule, nil
 }
 
 // Build builds the balancing rule

@@ -309,6 +309,15 @@ func isValidAddress(addr *net.IPOrDomain) bool {
 	return a != net.AnyIP && a != net.AnyIPv6
 }
 
+// IsBlackhole reports whether the first active firewall rule blocks every destination.
+func (h *Handler) IsBlackhole() bool {
+	if h == nil || h.usesDialerProxy || len(h.firewall) == 0 {
+		return false
+	}
+	rule := h.firewall[0]
+	return rule != nil && rule.action == RuleAction_Block && rule.network == allNetworks && len(rule.port) == 0 && rule.ip == nil
+}
+
 // Process implements proxy.Outbound.
 func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
 	outbounds := session.OutboundsFromContext(ctx)
@@ -319,11 +328,8 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 	ob.Name = "freedom"
 	ob.CanSpliceCopy = 1
 
-	if !h.usesDialerProxy && len(h.firewall) > 0 {
-		rule := h.firewall[0]
-		if rule.action == RuleAction_Block && rule.network == allNetworks && len(rule.port) == 0 && rule.ip == nil {
-			return h.blackhole(ctx, link.Reader, link.Writer, rule, &ob.Target)
-		}
+	if h.IsBlackhole() {
+		return h.blackhole(ctx, link.Reader, link.Writer, h.firewall[0], &ob.Target)
 	}
 	inbound := session.InboundFromContext(ctx)
 	var defaultRule *Firewall

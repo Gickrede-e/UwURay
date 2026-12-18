@@ -133,6 +133,9 @@ func TestBridgeUserNeverMarked(t *testing.T) {
 	if _, err := SniffEncrypted(flow(bridgeUser, net.TCPDestination(net.ParseAddress("203.0.113.92"), 40000)), handshake); err == nil {
 		t.Fatal("expected the bridge user's encrypted flow to a new peer to pass")
 	}
+	if _, err := SniffEncrypted(flow(bridgeUser, net.TCPDestination(net.ParseAddress("203.0.113.91"), 6881)), handshake); err == nil {
+		t.Fatal("expected the bridge user's peers not to be cached")
+	}
 }
 
 func TestPeerFromContext(t *testing.T) {
@@ -196,6 +199,7 @@ func TestMSEShaped(t *testing.T) {
 		{"too long", append(random, random[:1]...), false},
 		{"text", ascii[:300], false},
 		{"zero run", zeroRun, false},
+		{"tls client hello without sni", append([]byte{0x16, 0x03, 0x01}, random[:300]...), false},
 	}
 
 	for _, c := range cases {
@@ -272,5 +276,25 @@ func TestSniffHTTPStrength(t *testing.T) {
 				t.Fatalf("expected weak=%v, got %v, %v", c.weak, h, err)
 			}
 		})
+	}
+}
+
+func TestBrowserRequestIsNoEvidence(t *testing.T) {
+	withPeers(t)
+	announce := func(user, userAgent string) (cached, marked bool) {
+		ctx := session.ContextWithContent(flow(user, net.TCPDestination(net.ParseAddress("203.0.113.93"), 8000)), &session.Content{Attributes: map[string]string{
+			":path": "/?info_hash=a&peer_id=b", ":bittorrent": "no_host", "user-agent": userAgent,
+		}})
+		h, err := SniffHTTP(ctx)
+		common.Must(err)
+		RememberPeer(ctx, h)
+		return peers.lookup(key(user, "203.0.113.93:8000"), time.Now())
+	}
+
+	if cached, marked := announce("browser", "Mozilla/5.0 (X11; Linux x86_64)"); cached || marked {
+		t.Fatalf("expected a browser request to be no evidence, got cached=%v marked=%v", cached, marked)
+	}
+	if cached, marked := announce("client", "qBittorrent/4.6.5"); !cached || !marked {
+		t.Fatalf("expected a client announce to mark the user and cache the tracker, got cached=%v marked=%v", cached, marked)
 	}
 }

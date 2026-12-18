@@ -9,6 +9,7 @@ import (
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/platform"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/stats"
@@ -38,8 +39,10 @@ var nonPeerPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("240.0.0.0/4"),
 }
 
-// bridgeUser carries other people's traffic between nodes, so marking it would hit everyone behind the bridge
-const bridgeUser = "bridge_user"
+// bridgeUser is the bridge account (Remnawave puts the user ID in the email). It carries other people's traffic
+// between nodes, so marking it would hit everyone behind the bridge, and caching its peers would let one of them
+// make the others' traffic look like bittorrent. XRAY_BITTORRENT_BRIDGE overrides it; set empty, there is no bridge account
+var bridgeUser = platform.NewEnvFlag("xray.bittorrent.bridge").GetValue(func() string { return "34" })
 
 // EncryptedHeader is the result of SniffEncrypted. Its zero value is a peer cache hit.
 type EncryptedHeader struct {
@@ -262,12 +265,15 @@ func sharedKey(ctx context.Context, user string) bool {
 	return om != nil && om.Count() > sharedKeyIPs
 }
 
-// RememberPeer records a flow sniffed as bittorrent: caches its destination and counts it as evidence against its user
+// RememberPeer records a flow sniffed as bittorrent: caches its destination and counts it as evidence against its user.
+// Browser requests and flows of no user or of the bridge account are ignored
 func RememberPeer(ctx context.Context, h *SniffHeader) {
-	now := time.Now()
-	if user := userFromContext(ctx); user != "" && user != bridgeUser {
-		peers.evidence(user, targetFromContext(ctx).String(), h.weak, now)
+	user := userFromContext(ctx)
+	if h.browser || user == "" || user == bridgeUser {
+		return
 	}
+	now := time.Now()
+	peers.evidence(user, targetFromContext(ctx).String(), h.weak, now)
 	if k, ok := peerFromContext(ctx); ok {
 		peers.add(k, now)
 	}
@@ -277,6 +283,10 @@ func RememberPeer(ctx context.Context, h *SniffHeader) {
 // a 96-byte DH public key plus 0-512 bytes of random padding, all indistinguishable from random
 func mseShaped(b []byte) bool {
 	if len(b) < 96 || len(b) > 608 {
+		return false
+	}
+	// a TLS ClientHello without SNI (TLS to a bare IP) reaches here, and a resumed one is random enough to pass
+	if b[0] == 0x16 && b[1] == 3 {
 		return false
 	}
 	var seen [256]bool
