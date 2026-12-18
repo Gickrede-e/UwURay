@@ -15,8 +15,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -69,11 +71,8 @@ func twosComplement(value []byte) []byte {
 func normalizeMinecraftUUID(value string) (UUID, error) {
 	var id UUID
 	decoded, err := hex.DecodeString(strings.ReplaceAll(value, "-", ""))
-	if err != nil {
-		return id, fmt.Errorf("invalid minecraft UUID %q: %w", value, err)
-	}
-	if len(decoded) != len(id) {
-		return id, fmt.Errorf("invalid minecraft UUID %q: bad length %d", value, len(decoded))
+	if err != nil || len(decoded) != len(id) {
+		return id, errors.New("invalid minecraft UUID in yggdrasil response")
 	}
 	copy(id[:], decoded)
 	return id, nil
@@ -139,26 +138,20 @@ type yggdrasilJoinRequest struct {
 	ServerID        string `json:"serverId"`
 }
 
-// yggdrasilError is the error document returned by Yggdrasil APIs.
+// An API can echo credentials in the reason phrase or error document. Keep
+// only the status and the retry decision in errors that reach outbound logs.
 type yggdrasilError struct {
-	Status  int    `json:"-"`
-	Code    string `json:"error"`
-	Message string `json:"errorMessage"`
+	Status    int
+	forbidden bool
 }
 
 func (e *yggdrasilError) Error() string {
-	if e.Message != "" {
-		return fmt.Sprintf("%s: %s", e.Code, e.Message)
-	}
-	return e.Code
+	return fmt.Sprintf("yggdrasil API returned HTTP %d", e.Status)
 }
 
 func isYggdrasilForbidden(err error) bool {
 	var yggErr *yggdrasilError
-	if !errors.As(err, &yggErr) {
-		return false
-	}
-	return yggErr.Status == http.StatusForbidden || yggErr.Code == "ForbiddenOperationException"
+	return errors.As(err, &yggErr) && (yggErr.Status == http.StatusForbidden || yggErr.forbidden)
 }
 
 // yggdrasilConfig is the parsed configuration shared by the client and server
@@ -170,21 +163,30 @@ type yggdrasilConfig struct {
 	player   string
 }
 
+// ParseYggdrasilAPI validates the credential destination for JSON and protobuf
+// configurations. Parse errors can include credentials from the supplied URL.
+func ParseYggdrasilAPI(api string) (*url.URL, error) {
+	baseURL, err := url.Parse(api)
+	if err != nil || baseURL.Scheme != "https" || baseURL.Hostname() == "" {
+		return nil, fmt.Errorf("yggdrasil api must be an HTTPS URL with a host")
+	}
+	if baseURL.User != nil || strings.ContainsAny(api, "?#") {
+		return nil, fmt.Errorf("yggdrasil api must not contain userinfo, a query or a fragment")
+	}
+	if port := baseURL.Port(); port != "" || strings.HasSuffix(baseURL.Host, ":") {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return nil, fmt.Errorf("invalid yggdrasil api port")
+		}
+	}
+	baseURL.Path = strings.TrimRight(baseURL.Path, "/")
+	return baseURL, nil
+}
+
 func newYggdrasilConfig(api, username, password, player string) (*yggdrasilConfig, error) {
-	baseURL, err := url.Parse(strings.TrimSpace(api))
+	baseURL, err := ParseYggdrasilAPI(api)
 	if err != nil {
-		return nil, fmt.Errorf("invalid yggdrasil api: %w", err)
+		return nil, err
 	}
-	if baseURL.Scheme != "http" && baseURL.Scheme != "https" {
-		return nil, fmt.Errorf("invalid yggdrasil api scheme: %q", baseURL.Scheme)
-	}
-	if baseURL.Host == "" {
-		return nil, fmt.Errorf("invalid yggdrasil api: missing host")
-	}
-	if baseURL.RawQuery != "" || baseURL.Fragment != "" {
-		return nil, fmt.Errorf("invalid yggdrasil api: query and fragment are not allowed")
-	}
-	baseURL.Path = strings.TrimSuffix(baseURL.Path, "/")
 
 	return &yggdrasilConfig{
 		baseURL:  baseURL,
@@ -201,7 +203,24 @@ func (c *yggdrasilConfig) endpoint(parts ...string) string {
 }
 
 func newYggdrasilHTTPClient() *http.Client {
-	return &http.Client{Timeout: yggdrasilRequestTimeout}
+	return &http.Client{
+		Timeout: yggdrasilRequestTimeout,
+		// A 307 or 308 can replay passwords and tokens at another destination.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// net/http can include an invalid Location header in an error before it calls
+// CheckRedirect. Preserve cancellation and timeout semantics without the URL.
+func yggdrasilTransportError(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) && netErr.Timeout() {
+		return context.DeadlineExceeded
+	}
+	return errors.New("yggdrasil HTTP request failed")
 }
 
 func doYggdrasilJSON(ctx context.Context, client *http.Client, method, endpoint string, request, response any) error {
@@ -209,14 +228,14 @@ func doYggdrasilJSON(ctx context.Context, client *http.Client, method, endpoint 
 	if request != nil {
 		encoded, err := json.Marshal(request)
 		if err != nil {
-			return fmt.Errorf("encode yggdrasil request: %w", err)
+			return errors.New("cannot encode yggdrasil request")
 		}
 		body = bytes.NewReader(encoded)
 	}
 
 	httpRequest, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
-		return fmt.Errorf("create yggdrasil request: %w", err)
+		return errors.New("cannot create yggdrasil request")
 	}
 	httpRequest.Header.Set("Accept", "application/json")
 	if request != nil {
@@ -225,31 +244,30 @@ func doYggdrasilJSON(ctx context.Context, client *http.Client, method, endpoint 
 
 	httpResponse, err := client.Do(httpRequest)
 	if err != nil {
-		return fmt.Errorf("yggdrasil request: %w", err)
+		return yggdrasilTransportError(err)
 	}
 	defer httpResponse.Body.Close()
 
 	content, err := io.ReadAll(io.LimitReader(httpResponse.Body, yggdrasilMaxBodySize))
 	if err != nil {
-		return fmt.Errorf("read yggdrasil response: %w", err)
+		return yggdrasilTransportError(err)
 	}
 
 	if httpResponse.StatusCode < 200 || httpResponse.StatusCode >= 300 {
-		yggErr := &yggdrasilError{Status: httpResponse.StatusCode}
-		if len(content) > 0 {
-			_ = json.Unmarshal(content, yggErr)
+		var detail struct {
+			Code string `json:"error"`
 		}
-		if yggErr.Code == "" {
-			yggErr.Code = httpResponse.Status
+		return &yggdrasilError{
+			Status:    httpResponse.StatusCode,
+			forbidden: json.Unmarshal(content, &detail) == nil && detail.Code == "ForbiddenOperationException",
 		}
-		return yggErr
 	}
 
 	if response == nil || len(bytes.TrimSpace(content)) == 0 {
 		return nil
 	}
 	if err := json.Unmarshal(content, response); err != nil {
-		return fmt.Errorf("decode yggdrasil response: %w", err)
+		return errors.New("invalid yggdrasil JSON response")
 	}
 	return nil
 }
@@ -380,16 +398,8 @@ func (c *serverConn) yggdrasilAllows(profile loginProfile) bool {
 	return allowed
 }
 
-// logYggdrasilNotAllowed records a whitelist rejection with the same identity
-// vanilla logs for a disconnected player, name and UUID, so an operator can
-// find the account.
-func logYggdrasilNotAllowed(profile loginProfile) {
-	xerrors.LogInfo(context.Background(), "XMC: player ", profile.Username, " (", formatMinecraftUUID(profile.UUID), ") passed Yggdrasil login but is not in the allow list")
-}
-
-// formatMinecraftUUID renders the canonical hyphenated form for logs.
-func formatMinecraftUUID(id UUID) string {
-	return fmt.Sprintf("%x-%x-%x-%x-%x", id[0:4], id[4:6], id[6:8], id[8:10], id[10:16])
+func logYggdrasilNotAllowed() {
+	xerrors.LogInfo(context.Background(), "XMC: allow list rejected a verified Yggdrasil player")
 }
 
 type yggdrasilMetadata struct {
@@ -492,14 +502,7 @@ func (c *yggdrasilConfig) selectProfile(response *yggdrasilAuthenticateResponse)
 		return yggdrasilProfile{}, fmt.Errorf("yggdrasil account has no available profiles")
 	}
 
-	names := make([]string, 0, len(response.AvailableProfiles))
-	for _, available := range response.AvailableProfiles {
-		names = append(names, available.Name)
-	}
-	return yggdrasilProfile{}, fmt.Errorf(
-		"yggdrasil account has multiple profiles (%s), set \"player\" to choose one",
-		strings.Join(names, ", "),
-	)
+	return yggdrasilProfile{}, errors.New("yggdrasil account has multiple profiles, set \"player\" to choose one")
 }
 
 type yggdrasilToken struct {

@@ -2,6 +2,8 @@ package xmc
 
 import (
 	"context"
+	"crypto/rsa"
+	"crypto/x509"
 	"fmt"
 	"math"
 	"time"
@@ -20,9 +22,35 @@ const maxPaddingDelayMilliseconds = int64(math.MaxInt64 / int64(time.Millisecond
 // one RSA-1024 PKCS#1 v1.5 block, which holds at most 128-11 bytes.
 const MaxLegacyPasswordLength = 128 - 11 - 4
 
+// ParseYggdrasilServerKey checks the configured transport identity before any
+// probe or login. The Encryption Request carries the DER in a Bytes field.
+func ParseYggdrasilServerKey(der []byte) (*rsa.PublicKey, error) {
+	if len(der) == 0 {
+		return nil, fmt.Errorf("missing yggdrasil rsaPublicKey")
+	}
+	if len(der) >= 1024 {
+		return nil, fmt.Errorf("yggdrasil rsaPublicKey must contain fewer than 1024 bytes of PKIX DER")
+	}
+	parsed, err := x509.ParsePKIXPublicKey(der)
+	key, ok := parsed.(*rsa.PublicKey)
+	if err != nil || !ok || key.N.Bit(0) == 0 || key.E < 3 || key.E%2 == 0 || key.E > math.MaxInt32 {
+		return nil, fmt.Errorf("invalid yggdrasil rsaPublicKey: expected a PKIX RSA public key")
+	}
+	if key.N.BitLen() < 2048 {
+		return nil, fmt.Errorf("yggdrasil RSA key must be at least 2048 bits")
+	}
+	return key, nil
+}
+
 func (c *Config) wrapClientAuth() (*yggdrasilAuth, error) {
 	if c.Yggdrasil == nil {
 		return nil, nil
+	}
+	if len(c.RsaPrivateKey) != 0 {
+		return nil, fmt.Errorf("yggdrasil rsaPrivateKey is only allowed on the server")
+	}
+	if _, err := ParseYggdrasilServerKey(c.RsaPublicKey); err != nil {
+		return nil, err
 	}
 	return yggdrasilAuthFor(
 		c.Yggdrasil.Api,
@@ -91,11 +119,6 @@ func (c *Config) WrapConnClient(ctx context.Context, conn net.Conn, dest *net.De
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
 	}
-	protocol, err := c.clientProtocol(ctx, dest, dialer)
-	if err != nil {
-		return nil, fmt.Errorf("minecraft finalmask: %w", err)
-	}
-
 	auth, err := c.wrapClientAuth()
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
@@ -104,15 +127,12 @@ func (c *Config) WrapConnClient(ctx context.Context, conn net.Conn, dest *net.De
 		return nil, fmt.Errorf("minecraft finalmask: empty profiles")
 	}
 
-	// In Yggdrasil mode the server key is authenticated by the session hash
-	// handshake, so the client accepts the key sent in Encryption Request
-	// instead of pinning a configured one.
-	var rsaPublicKey []byte
-	if auth == nil {
-		rsaPublicKey = c.RsaPublicKey
+	protocol, err := c.clientProtocol(ctx, dest, dialer)
+	if err != nil {
+		return nil, fmt.Errorf("minecraft finalmask: %w", err)
 	}
 
-	cc, err := newClientConn(ctx, dialer.Owner(), conn, protocol, profiles, c.Password, rsaPublicKey, c.Hostname, paddingSchedule, auth, dataChannel, paddingChannel)
+	cc, err := newClientConn(ctx, dialer.Owner(), conn, protocol, profiles, c.Password, c.RsaPublicKey, c.Hostname, paddingSchedule, auth, dataChannel, paddingChannel)
 	if err != nil {
 		return nil, fmt.Errorf("minecraft finalmask: %w", err)
 	}
@@ -139,6 +159,9 @@ func (c *Config) WrapConnServer(ctx context.Context, conn net.Conn) (net.Conn, e
 		yggdrasilAllow map[UUID]string
 	)
 	if c.Yggdrasil != nil {
+		if c.Yggdrasil.Username != "" || c.Yggdrasil.Password != "" {
+			return nil, fmt.Errorf("minecraft finalmask: yggdrasil credentials are only allowed on the client")
+		}
 		verifier, err = yggdrasilVerifierFor(c.Yggdrasil.Api)
 		if err != nil {
 			return nil, fmt.Errorf("minecraft finalmask: %w", err)

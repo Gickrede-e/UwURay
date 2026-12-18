@@ -2,7 +2,10 @@ package conf
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -115,9 +118,24 @@ func TestXMCBuildRejectsLongPassword(t *testing.T) {
 	}
 }
 
+func xmcTestKeys(t *testing.T, bits int) (string, string) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, bits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(x509.MarshalPKCS1PrivateKey(key)), base64.StdEncoding.EncodeToString(public)
+}
+
 func TestXMCBuildYggdrasil(t *testing.T) {
+	_, public := xmcTestKeys(t, 2048)
 	built, err := (&XMC{
-		Password: "test-password",
+		RSAPublicKey: public,
+		Password:     "test-password",
 		Yggdrasil: &XMCYggdrasil{
 			API:      "https://skin.example.com/api/yggdrasil/",
 			Username: "user@example.com",
@@ -142,24 +160,15 @@ func TestXMCBuildYggdrasil(t *testing.T) {
 	if config.Password != "" {
 		t.Fatalf("password must not be used in yggdrasil mode: %q", config.Password)
 	}
-	if len(config.RsaPrivateKey) == 0 || len(config.RsaPublicKey) == 0 {
-		t.Fatal("yggdrasil mode must build a random rsa key pair")
-	}
-	privateKey, err := x509.ParsePKCS1PrivateKey(config.RsaPrivateKey)
-	if err != nil {
-		t.Fatalf("parse generated rsa private key: %v", err)
-	}
-	publicKey, err := x509.MarshalPKIXPublicKey(&privateKey.PublicKey)
-	if err != nil {
-		t.Fatalf("marshal generated rsa public key: %v", err)
-	}
-	if string(publicKey) != string(config.RsaPublicKey) {
-		t.Fatal("generated rsa key pair does not match")
+	if len(config.RsaPrivateKey) != 0 || base64.StdEncoding.EncodeToString(config.RsaPublicKey) != public {
+		t.Fatal("client must retain only the pinned public key")
 	}
 }
 
 func TestXMCBuildYggdrasilServerWithoutCredentials(t *testing.T) {
+	private, public := xmcTestKeys(t, 2048)
 	built, err := (&XMC{
+		RSAPrivateKey: private,
 		Yggdrasil: &XMCYggdrasil{
 			API: "https://skin.example.com/api/yggdrasil",
 		},
@@ -167,12 +176,41 @@ func TestXMCBuildYggdrasilServerWithoutCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build server-side XMC config: %v", err)
 	}
-	if built.(*xmc.Config).Yggdrasil == nil {
+	config := built.(*xmc.Config)
+	if base64.StdEncoding.EncodeToString(config.RsaPrivateKey) != private || base64.StdEncoding.EncodeToString(config.RsaPublicKey) != public {
+		t.Fatal("server must derive the matching public key from the supplied private key")
+	}
+	if config.Yggdrasil == nil {
 		t.Fatal("yggdrasil config is missing")
 	}
 }
 
+func TestXMCBuildRejectsInvalidYggdrasilKeys(t *testing.T) {
+	private, public := xmcTestKeys(t, 2048)
+	weakPrivate, weakPublic := xmcTestKeys(t, 1024)
+	const api = "https://skin.example.com"
+	client := &XMCYggdrasil{API: api, Username: "user", Password: "password"}
+	server := &XMCYggdrasil{API: api}
+	for name, config := range map[string]XMC{
+		"missing pin":              {Yggdrasil: client},
+		"missing private key":      {Yggdrasil: server},
+		"client with private key":  {Yggdrasil: client, RSAPublicKey: public, RSAPrivateKey: private},
+		"server with pin":          {Yggdrasil: server, RSAPublicKey: public, RSAPrivateKey: private},
+		"invalid pin encoding":     {Yggdrasil: client, RSAPublicKey: "!"},
+		"invalid private encoding": {Yggdrasil: server, RSAPrivateKey: "!"},
+		"private DER as pin":       {Yggdrasil: client, RSAPublicKey: private},
+		"public DER as private":    {Yggdrasil: server, RSAPrivateKey: public},
+		"weak pin":                 {Yggdrasil: client, RSAPublicKey: weakPublic},
+		"weak private key":         {Yggdrasil: server, RSAPrivateKey: weakPrivate},
+	} {
+		if _, err := config.Build(); err == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+}
+
 func TestXMCBuildRejectsInvalidYggdrasil(t *testing.T) {
+	private, _ := xmcTestKeys(t, 2048)
 	cases := []*XMCYggdrasil{
 		{API: ""},
 		{API: "ftp://skin.example.com/api/yggdrasil"},
@@ -182,7 +220,7 @@ func TestXMCBuildRejectsInvalidYggdrasil(t *testing.T) {
 		{API: "https://skin.example.com/api/yggdrasil", Player: "bad name"},
 	}
 	for i, yggdrasil := range cases {
-		_, err := (&XMC{Yggdrasil: yggdrasil}).Build()
+		_, err := (&XMC{RSAPrivateKey: private, Yggdrasil: yggdrasil}).Build()
 		if err == nil {
 			t.Fatalf("case %d was accepted: %+v", i, yggdrasil)
 		}
@@ -338,7 +376,9 @@ func TestXMCBuildProtocolVersion(t *testing.T) {
 // is normalized (hyphens optional, case-insensitive), duplicates collapse, and
 // an entry that is not a UUID fails the build instead of a login later.
 func TestXMCBuildYggdrasilAllowList(t *testing.T) {
+	private, _ := xmcTestKeys(t, 2048)
 	built, err := (&XMC{
+		RSAPrivateKey: private,
 		Yggdrasil: &XMCYggdrasil{
 			API: "https://skin.example.com/api/yggdrasil",
 			Allow: []XMCYggdrasilAllow{
@@ -367,7 +407,7 @@ func TestXMCBuildYggdrasilAllowList(t *testing.T) {
 	}
 
 	// An absent list stays absent, which keeps the API open.
-	built, err = (&XMC{Yggdrasil: &XMCYggdrasil{API: "https://skin.example.com/api/yggdrasil"}}).Build()
+	built, err = (&XMC{RSAPrivateKey: private, Yggdrasil: &XMCYggdrasil{API: "https://skin.example.com/api/yggdrasil"}}).Build()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +420,7 @@ func TestXMCBuildYggdrasilAllowList(t *testing.T) {
 		{UUID: "not-a-uuid"},
 		{UUID: "00112233445566778899aabbccddee"},
 	} {
-		_, err := (&XMC{Yggdrasil: &XMCYggdrasil{
+		_, err := (&XMC{RSAPrivateKey: private, Yggdrasil: &XMCYggdrasil{
 			API:   "https://skin.example.com/api/yggdrasil",
 			Allow: []XMCYggdrasilAllow{entry},
 		}}).Build()

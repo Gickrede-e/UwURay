@@ -58,7 +58,7 @@ var (
 )
 
 func newClientConn(ctx context.Context, ownerCtx context.Context, c net.Conn, protocol protocolVersion, profiles []loginProfile, password string, rsaPublicKey []byte, hostname string, paddingSchedule []paddingTurn, yggdrasil *yggdrasilAuth, dataChannel, paddingChannel string) (*clientConn, error) {
-	if len(rsaPublicKey) == 0 && yggdrasil == nil {
+	if len(rsaPublicKey) == 0 {
 		return nil, fmt.Errorf("empty rsa public key")
 	}
 	if len(profiles) == 0 && yggdrasil == nil {
@@ -308,7 +308,9 @@ func (c *clientConn) handleEncryptionRequest(pkt *mcPacket, profile loginProfile
 		return profile, false, fmt.Errorf("server asked the client not to authenticate: offline-mode servers are not supported")
 	}
 
-	if c.yggdrasil == nil && !bytes.Equal(publicKey, c.rsaPublicKey) {
+	// The session API verifies the player. Only the configured pin identifies
+	// the server to which the client may send a shared secret and join.
+	if !bytes.Equal(publicKey, c.rsaPublicKey) {
 		return profile, false, fmt.Errorf("server public key mismatch")
 	}
 

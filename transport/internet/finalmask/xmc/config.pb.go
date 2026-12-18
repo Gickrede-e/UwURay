@@ -149,9 +149,9 @@ func (x *YggdrasilAllow) GetName() string {
 
 type Yggdrasil struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// API root of a third-party Yggdrasil API server, for example
+	// HTTPS root of a third-party Yggdrasil API server, for example
 	// https://skin.example.com/api/yggdrasil. The client logs in to this API
-	// and joins the session with the server's actual public key, while the
+	// and joins the session with the server's pinned public key, while the
 	// server verifies players through
 	// sessionserver/session/minecraft/hasJoined. The API's
 	// signaturePublickey is used to verify the signed textures property.
@@ -242,14 +242,15 @@ func (x *Yggdrasil) GetAllow() []*YggdrasilAllow {
 type Config struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Legacy mode only: seeds the derived RSA key pair and is the pre-shared
-	// password checked during login. Ignored in Yggdrasil mode, where the RSA
-	// key pair is generated randomly and players are authenticated through the
-	// Yggdrasil API.
-	Password      string     `protobuf:"bytes,1,opt,name=password,proto3" json:"password,omitempty"`
-	RsaPrivateKey []byte     `protobuf:"bytes,8,opt,name=rsa_private_key,json=rsaPrivateKey,proto3" json:"rsa_private_key,omitempty"`
-	RsaPublicKey  []byte     `protobuf:"bytes,9,opt,name=rsa_public_key,json=rsaPublicKey,proto3" json:"rsa_public_key,omitempty"`
-	Hostname      string     `protobuf:"bytes,10,opt,name=hostname,proto3" json:"hostname,omitempty"`
-	Profiles      []*Profile `protobuf:"bytes,11,rep,name=profiles,proto3" json:"profiles,omitempty"`
+	// password checked during login. Ignored in Yggdrasil mode.
+	Password string `protobuf:"bytes,1,opt,name=password,proto3" json:"password,omitempty"`
+	// PKCS#1 DER. In Yggdrasil mode only the server holds the private key.
+	RsaPrivateKey []byte `protobuf:"bytes,8,opt,name=rsa_private_key,json=rsaPrivateKey,proto3" json:"rsa_private_key,omitempty"`
+	// PKIX DER. The client pins the public key derived from the server's
+	// private key before sending the Encryption Response or joining a session.
+	RsaPublicKey []byte     `protobuf:"bytes,9,opt,name=rsa_public_key,json=rsaPublicKey,proto3" json:"rsa_public_key,omitempty"`
+	Hostname     string     `protobuf:"bytes,10,opt,name=hostname,proto3" json:"hostname,omitempty"`
+	Profiles     []*Profile `protobuf:"bytes,11,rep,name=profiles,proto3" json:"profiles,omitempty"`
 	// Padding turns. Empty uses the built-in preset, unless no_padding is set.
 	// A configured list is the complete schedule and replaces the preset
 	// entirely: the preset's Play-state join tail runs only with the preset.

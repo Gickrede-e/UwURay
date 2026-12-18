@@ -25,9 +25,9 @@ message YggdrasilAllow {
 }
 
 message Yggdrasil {
-    // API root of a third-party Yggdrasil API server, for example
+    // HTTPS root of a third-party Yggdrasil API server, for example
     // https://skin.example.com/api/yggdrasil. The client logs in to this API
-    // and joins the session with the server's actual public key, while the
+    // and joins the session with the server's pinned public key, while the
     // server verifies players through
     // sessionserver/session/minecraft/hasJoined. The API's
     // signaturePublickey is used to verify the signed textures property.
@@ -50,12 +50,13 @@ message Yggdrasil {
 
 message Config {
     // Legacy mode only: seeds the derived RSA key pair and is the pre-shared
-    // password checked during login. Ignored in Yggdrasil mode, where the RSA
-    // key pair is generated randomly and players are authenticated through the
-    // Yggdrasil API.
+    // password checked during login. Ignored in Yggdrasil mode.
     string password = 1;
     reserved 2;
+    // PKCS#1 DER. In Yggdrasil mode only the server holds the private key.
     bytes rsa_private_key = 8;
+    // PKIX DER. The client pins the public key derived from the server's
+    // private key before sending the Encryption Response or joining a session.
     bytes rsa_public_key = 9;
     string hostname = 10;
     repeated Profile profiles = 11;

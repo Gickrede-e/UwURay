@@ -2,8 +2,6 @@ package conf
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -973,6 +971,10 @@ type XMC struct {
 	Password  string           `json:"password"`
 	Paddings  []XMCPaddingTurn `json:"paddings,omitempty"`
 	Yggdrasil *XMCYggdrasil    `json:"yggdrasil,omitempty"`
+	// Yggdrasil servers configure a base64 PKCS#1 private key. Clients pin
+	// the corresponding base64 PKIX public key and never need the private key.
+	RSAPrivateKey string `json:"rsaPrivateKey,omitempty"`
+	RSAPublicKey  string `json:"rsaPublicKey,omitempty"`
 	// A configured list is the complete padding schedule and replaces the
 	// built-in preset entirely, including the preset's Play-state join tail.
 	// NoPadding disables padding. An explicit empty "paddings" array means the
@@ -1142,24 +1144,10 @@ func (c *XMC) Build() (proto.Message, error) {
 		return nil, fmt.Errorf("minecraft padding: %w", err)
 	}
 
-	var yggdrasil *xmc.Yggdrasil
 	if c.Yggdrasil != nil {
-		if c.Yggdrasil.API == "" {
-			return nil, fmt.Errorf("empty minecraft yggdrasil api")
-		}
-
-		apiURL, err := url.Parse(c.Yggdrasil.API)
+		apiURL, err := xmc.ParseYggdrasilAPI(c.Yggdrasil.API)
 		if err != nil {
-			return nil, fmt.Errorf("invalid minecraft yggdrasil api: %w", err)
-		}
-		if apiURL.Scheme != "http" && apiURL.Scheme != "https" {
-			return nil, fmt.Errorf("invalid minecraft yggdrasil api scheme: %q", apiURL.Scheme)
-		}
-		if apiURL.Host == "" {
-			return nil, fmt.Errorf("invalid minecraft yggdrasil api: missing host")
-		}
-		if apiURL.RawQuery != "" || apiURL.Fragment != "" {
-			return nil, fmt.Errorf("invalid minecraft yggdrasil api: query and fragment are not allowed")
+			return nil, fmt.Errorf("minecraft: %w", err)
 		}
 		if (c.Yggdrasil.Username == "") != (c.Yggdrasil.Password == "") {
 			return nil, fmt.Errorf("minecraft yggdrasil username and password must be set together")
@@ -1173,38 +1161,48 @@ func (c *XMC) Build() (proto.Message, error) {
 			return nil, err
 		}
 
-		yggdrasil = &xmc.Yggdrasil{
-			Api:      strings.TrimSuffix(c.Yggdrasil.API, "/"),
+		config.Yggdrasil = &xmc.Yggdrasil{
+			Api:      apiURL.String(),
 			Username: c.Yggdrasil.Username,
 			Password: c.Yggdrasil.Password,
 			Player:   c.Yggdrasil.Player,
 			Allow:    allow,
 		}
-	} else if len(c.Profiles) == 0 {
-		return nil, fmt.Errorf("minecraft profiles are required")
-	}
-
-	var (
-		rsaPrivateKey *rsa.PrivateKey
-		password      string
-	)
-	if yggdrasil != nil {
-		// Yggdrasil mode binds the transport through the session hash: the
-		// client joins with the server's actual public key and the server
-		// checks hasJoined. The key pair is therefore generated per process
-		// instead of being derived from the password.
-		generated, err := rsa.GenerateKey(rand.Reader, 1024)
-		if err != nil {
-			return nil, fmt.Errorf("generate minecraft rsa key: %w", err)
+		if c.Yggdrasil.Username != "" {
+			if c.RSAPublicKey == "" || c.RSAPrivateKey != "" {
+				return nil, fmt.Errorf("minecraft yggdrasil client requires only rsaPublicKey")
+			}
+			config.RsaPublicKey, err = base64.StdEncoding.DecodeString(c.RSAPublicKey)
+			if err != nil {
+				return nil, fmt.Errorf("invalid minecraft rsaPublicKey: expected base64 PKIX DER")
+			}
+		} else {
+			if c.RSAPrivateKey == "" || c.RSAPublicKey != "" {
+				return nil, fmt.Errorf("minecraft yggdrasil server requires only rsaPrivateKey")
+			}
+			config.RsaPrivateKey, err = base64.StdEncoding.DecodeString(c.RSAPrivateKey)
+			if err != nil {
+				return nil, fmt.Errorf("invalid minecraft rsaPrivateKey: expected base64 PKCS#1 DER")
+			}
+			key, err := x509.ParsePKCS1PrivateKey(config.RsaPrivateKey)
+			if err != nil {
+				return nil, fmt.Errorf("invalid minecraft rsaPrivateKey: expected a PKCS#1 RSA private key")
+			}
+			config.RsaPublicKey, err = x509.MarshalPKIXPublicKey(&key.PublicKey)
+			if err != nil {
+				return nil, fmt.Errorf("marshal minecraft rsa public key: %w", err)
+			}
 		}
-		rsaPrivateKey = generated
-
-		warning := `XMC: Yggdrasil mode is enabled. The RSA key pair is generated randomly and "password" is no longer used to derive it or to authenticate the transport; players are verified through ` + yggdrasil.Api + ` (client /join, server /hasJoined). Both ends must be able to reach the Yggdrasil API.`
-		if c.Password != "" {
-			warning += ` The configured "password" is ignored.`
+		if _, err := xmc.ParseYggdrasilServerKey(config.RsaPublicKey); err != nil {
+			return nil, fmt.Errorf("minecraft: %w", err)
 		}
-		errors.LogWarning(context.Background(), warning)
 	} else {
+		if c.RSAPrivateKey != "" || c.RSAPublicKey != "" {
+			return nil, fmt.Errorf("minecraft rsaPrivateKey and rsaPublicKey require yggdrasil")
+		}
+		if len(c.Profiles) == 0 {
+			return nil, fmt.Errorf("minecraft profiles are required")
+		}
 		if c.Password == "" {
 			return nil, fmt.Errorf("empty password")
 		}
@@ -1215,13 +1213,12 @@ func (c *XMC) Build() (proto.Message, error) {
 		if err != nil {
 			return nil, fmt.Errorf("derive minecraft rsa key: %w", err)
 		}
-		rsaPrivateKey = derived
-		password = c.Password
-	}
-
-	rsaPublicKey, err := x509.MarshalPKIXPublicKey(&rsaPrivateKey.PublicKey)
-	if err != nil {
-		return nil, fmt.Errorf("marshal minecraft rsa public key: %w", err)
+		config.Password = c.Password
+		config.RsaPrivateKey = x509.MarshalPKCS1PrivateKey(derived)
+		config.RsaPublicKey, err = x509.MarshalPKIXPublicKey(&derived.PublicKey)
+		if err != nil {
+			return nil, fmt.Errorf("marshal minecraft rsa public key: %w", err)
+		}
 	}
 
 	profiles := make([]*xmc.Profile, 0, len(c.Profiles))
@@ -1233,11 +1230,7 @@ func (c *XMC) Build() (proto.Message, error) {
 		profiles = append(profiles, profile)
 	}
 
-	config.Password = password
-	config.RsaPrivateKey = x509.MarshalPKCS1PrivateKey(rsaPrivateKey)
-	config.RsaPublicKey = rsaPublicKey
 	config.Profiles = profiles
-	config.Yggdrasil = yggdrasil
 	return config, nil
 }
 

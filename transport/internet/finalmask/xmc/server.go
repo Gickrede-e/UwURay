@@ -526,7 +526,7 @@ func (c *serverConn) login() error {
 		if err != nil {
 			reason = yggdrasilRejectReason(err)
 		} else if !c.yggdrasilAllows(profile) {
-			logYggdrasilNotAllowed(profile)
+			logYggdrasilNotAllowed()
 			reason = disconnectNotWhitelisted
 		}
 	} else {
@@ -873,6 +873,15 @@ func wrapConnServer(ctx context.Context, c net.Conn, protocol protocolVersion, p
 	rsaPrivateKey, err := x509.ParsePKCS1PrivateKey(rsaPrivateKeyDER)
 	if err != nil {
 		return nil, fmt.Errorf("parse rsa private key: %w", err)
+	}
+	if yggdrasil != nil {
+		key, err := ParseYggdrasilServerKey(rsaPublicKey)
+		if err != nil {
+			return nil, err
+		}
+		if !key.Equal(&rsaPrivateKey.PublicKey) {
+			return nil, fmt.Errorf("yggdrasil rsaPublicKey does not match rsaPrivateKey")
+		}
 	}
 
 	connCtx, cancel := context.WithCancel(ctx)
