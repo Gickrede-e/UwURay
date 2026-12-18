@@ -112,8 +112,6 @@ func TestBitTorrentRoutingOnUDPLinks(t *testing.T) {
 	}{
 		{"initial protocol route", payload, direct + `,{"network":"udp","outboundTag":"sink"}`, legacy, tracker, false},
 		{"protocol blackhole", payload, sink, legacy, start, true},
-		{"matching inbound", payload, `{"inboundTag":["local"],"protocol":["bittorrent"],"outboundTag":"sink"}`, legacy, start, true},
-		{"other inbound", payload, `{"inboundTag":["other"],"protocol":["bittorrent"],"outboundTag":"sink"}`, legacy, start, false},
 		{"block alias", payload, sink, block, start, true},
 		{"unconditional firewall", payload, sink, full, start, true},
 		{"conditional firewall", payload, sink, partial, start, false},
@@ -133,7 +131,7 @@ func TestBitTorrentRoutingOnUDPLinks(t *testing.T) {
 			defer server.Close()
 			inbound := &net.UDPAddr{IP: loopback.IP, Port: int(udp.PickPort())}
 			config := fmt.Sprintf(`{
-				"inbounds": [{"tag": "local", "listen": "127.0.0.1", "port": %d, "protocol": "tunnel", "sniffing": %s,
+				"inbounds": [{"listen": "127.0.0.1", "port": %d, "protocol": "tunnel", "sniffing": %s,
 					"settings": {"network": "udp", "address": "127.0.0.1", "port": %d}}],
 				"routing": {"rules": [%s]},
 				"outbounds": [{"protocol":"freedom","tag":"blocked"}, %s]

@@ -125,6 +125,19 @@ func TestEvidence(t *testing.T) {
 	}
 }
 
+func TestBridgeUserNeverMarked(t *testing.T) {
+	withPeers(t)
+	handshake := randomBytes(200)
+
+	RememberPeer(flow(bridgeUser, net.UDPDestination(net.ParseAddress("203.0.113.91"), 6881)), &SniffHeader{})
+	if _, err := SniffEncrypted(flow(bridgeUser, net.TCPDestination(net.ParseAddress("203.0.113.92"), 40000)), handshake); err == nil {
+		t.Fatal("expected the bridge user's encrypted flow to a new peer to pass")
+	}
+	if _, err := SniffEncrypted(flow(bridgeUser, net.TCPDestination(net.ParseAddress("203.0.113.91"), 6881)), handshake); err == nil {
+		t.Fatal("expected the bridge user's peers not to be cached")
+	}
+}
+
 func TestPeerFromContext(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -281,7 +294,7 @@ func TestBrowserRequestIsNoEvidence(t *testing.T) {
 	if cached, marked := announce("browser", "Mozilla/5.0 (X11; Linux x86_64)"); cached || marked {
 		t.Fatalf("expected a browser request to be no evidence, got cached=%v marked=%v", cached, marked)
 	}
-	if cached, marked := announce("34", "qBittorrent/4.6.5"); !cached || !marked {
+	if cached, marked := announce("client", "qBittorrent/4.6.5"); !cached || !marked {
 		t.Fatalf("expected a client announce to mark the user and cache the tracker, got cached=%v marked=%v", cached, marked)
 	}
 }
