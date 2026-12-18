@@ -1,53 +1,41 @@
-## About
+# UwURay
 
-UwURay is a fork of [Xray-core](https://github.com/XTLS/Xray-core) with a few custom changes not merged upstream.
+UwURay is a fork of [Xray-core](https://github.com/XTLS/Xray-core) based on [MakostaDev/UwURay](https://github.com/MakostaDev/UwURay). It adds BitTorrent detection on active UDP sessions and stable outbound selection by account.
+
+[Download Linux binaries](https://github.com/Gickrede-e/UwURay/releases/latest) · [Remnawave Node setup](#remnawave-node) · [License](LICENSE)
 
 ## Fork features
 
-- Extended BitTorrent sniffer
-- Improved HTTP sniffing
-- Stable outbound selection by account email with the `userHash` balancer strategy
-- Switched .dat files from `XTLS/Xray-rules-dat` to `MetaCubeX/meta-rules-dat`
-- ~REALITY min client version check removed~
-- Added `requireMlkem768` option for REALITY (default **false**)
-- Added a workflow to build Linux binaries for releases
-- Allowed VLESS/Trojan outbounds without encryption
-
-### BitTorrent over UDP
-
-The `bittorrent` detector recognizes the [UDP signatures used by VNM](https://github.com/lib4u/vnm/blob/4a1926a7df0105fdd054666cf7b1a06926762c0c/internal/infrastructure/nftables/render_p2p.go#L49-L68) for uTP connection requests, DHT messages and UDP tracker connect requests. Data packets alone cannot identify an established uTP transfer.
-
-Enable inbound payload sniffing with `"sniffing": { "enabled": true }` and keep `metadataOnly` off. If your `bittorrent` rule already sends both TCP and UDP to a blackhole, it covers these packets too. Leave `bittorrent` out of `destOverride`.
-
-To block only UDP, add this rule before any catch-all route. Replace `deny` with the tag of your `blackhole` outbound.
-
-```json
-{ "network": "udp", "protocol": ["bittorrent"], "outboundTag": "deny" }
-```
-
-Initial detection uses the normal routing rules. On an open UDP link, the detector also checks individual packets in both directions, on all ports. It drops a matching packet only when the first applicable rule explicitly matches the protocol and points directly to a blackhole. Earlier exceptions still apply.
-
-These later checks skip forced routes and do not rerun Lua scripts, select balancers or send webhooks. Only packets sent by the client can mark a user or populate the peer cache.
+- **BitTorrent detection** recognizes TCP handshakes, HTTP trackers, uTP connection requests, DHT messages and UDP tracker connections.
+- **HTTP sniffing** extracts the host, request path and headers for routing.
+- **Stable outbound selection** uses the `userHash` strategy to assign an exit by account email.
+- **Geodata** comes from [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat).
+- **REALITY** supports `requireMlkem768`, which defaults to `false`.
+- **VLESS and Trojan** allow outbound connections without transport encryption.
+- **Linux releases** include binaries and checksums for x86-64 and ARM64.
 
 ### Encrypted BitTorrent
 
-Besides plain signatures, sniffing reports encrypted BitTorrent, matched by a `"protocol": ["bittorrent"]` rule:
+Enable payload sniffing on the inbound with `"sniffing": { "enabled": true }` and keep `metadataOnly` off. A routing rule with `"protocol": ["bittorrent"]` also matches two types of suspected encrypted traffic.
 
-- `bittorrent-cache`: TCP of unknown content to a peer the same user talked BitTorrent to in the last 10 minutes.
-- `bittorrent-mse`: MSE/PE shaped TCP to a bare IP on a non-well-known port, from a user caught with strong BitTorrent evidence in the last hour. While marked, that user's other encrypted TCP to such destinations (Shadowsocks, obfs4, MTProto proxies) is matched too.
+| Protocol | When it matches |
+| --- | --- |
+| `bittorrent-cache` | The detector cannot identify a TCP connection, but it saw the same user send BitTorrent traffic to that IP and port in the last 10 minutes. |
+| `bittorrent-mse` | The detector saw strong BitTorrent evidence for the user in the last hour. A new TCP connection to an eligible public IP and port resembles an MSE/PE handshake. |
 
-Users are told apart by email (client IP for inbounds without one). Accounts carrying other people's traffic are never marked:
+**False positives are possible.** While a user is marked, `bittorrent-mse` can also match encrypted connections such as Shadowsocks, obfs4 and MTProto proxies.
 
-- the bridge account `bridge_user`, which Xray sees as email `34` (its Remnawave user ID). Its flows are neither marked nor cached. Set the `XRAY_BITTORRENT_BRIDGE` environment variable to use another email, or set it empty for no bridge account;
-- keys online from more than 8 IPs count as shared and are exempt from `bittorrent-mse`; this needs `"statsUserOnline": true` in the policy.
+UwURay identifies users by account email, falling back to the client IP when no email is available.
 
-A plain HTTP request with a browser `User-Agent` (starting with `Mozilla/`) is never evidence and its destination is not cached, so a web page cannot get a user marked.
+- **Bridge account.** By default, UwURay skips user marking and peer caching for email `34`, the Remnawave ID of `bridge_user`. Set `XRAY_BITTORRENT_BRIDGE` to another email or an empty string to disable this exemption.
+- **Shared keys.** With `"statsUserOnline": true` in the user’s policy, accounts connected from more than eight IPs at once are exempt from `bittorrent-mse`.
+- **Browser requests.** HTTP requests with a `User-Agent` starting with `Mozilla/` neither mark the user nor add the destination to the peer cache.
 
 ### User-hashed outbound selection
 
-`userHash` maps each authenticated account's raw, case-sensitive `email` to an outbound in a sorted tag pool. Give each account a unique, nonempty email. Different emails can share an exit; duplicate emails share the same assignment. Selection stays stable across connections and restarts with the same email and pool. Adding, removing, or renaming pool tags can redistribute users.
+`userHash` maps the account’s case-sensitive `email` to a sorted list of outbound tags. The same email selects the same exit across connections and restarts while the tag list stays unchanged. Different accounts can share an exit. Adding, removing or renaming tags can change assignments.
 
-Merge this routing fragment into your configuration, placing its TCP/UDP rule after existing rules that must take priority:
+Give each account a unique, nonempty email. In this example, the balancer selects outbounds whose tags start with `exit-`. Place the TCP/UDP rule after any rules that should take priority.
 
 ```json
 {
@@ -66,35 +54,44 @@ Merge this routing fragment into your configuration, placing its TCP/UDP rule af
 }
 ```
 
-Each selected outbound must already have a stable public egress IP. There is no health-based failover: an unavailable chosen exit stays selected. Missing email or an empty pool uses the configured `fallbackTag`, or the default outbound when none is configured. Explicit balancer overrides take precedence.
+If users need a consistent public IP, choose exits with fixed addresses. `userHash` keeps the selected exit even if it goes offline.
 
-Lua routing scripts can select the same mapping with `router.PickOutbound("client-exits", user)`, using the `user` argument supplied to `HandleRoute`.
+An explicit balancer override takes priority. If the email or pool is empty, UwURay uses `fallbackTag` when configured and otherwise uses the default outbound.
 
-## Usage with [Remnanode](https://github.com/remnawave/node)
+Lua routing scripts can call `router.PickOutbound("client-exits", user)` with the `user` argument from `HandleRoute`.
 
-Set `CUSTOM_CORE_URL` in Remnanode:
+## Remnawave Node
 
-- **x86-64:**
+Set `CUSTOM_CORE_URL` in the [Remnawave Node](https://github.com/remnawave/node) container’s environment. Choose the line for your server’s architecture.
+
+**x86-64 (amd64)**
+
 ```env
-CUSTOM_CORE_URL=https://github.com/MakostaDev/UwURay/releases/latest/download/Xray-linux-64
+CUSTOM_CORE_URL=https://github.com/Gickrede-e/UwURay/releases/latest/download/Xray-linux-64
 ```
-- **ARM64 (aarch64):**
+
+**ARM64 (aarch64)**
+
 ```env
-CUSTOM_CORE_URL=https://github.com/MakostaDev/UwURay/releases/latest/download/Xray-linux-arm64-v8a
+CUSTOM_CORE_URL=https://github.com/Gickrede-e/UwURay/releases/latest/download/Xray-linux-arm64-v8a
 ```
 
-Then restart the container:
-```bash
-docker compose down remnanode && docker compose up -d remnanode && docker compose logs -f remnanode
+From the directory containing your Compose file, recreate the `remnanode` service and check its startup logs.
+
+```sh
+docker compose up -d --force-recreate remnanode
+docker compose logs -f remnanode
 ```
 
-## Donation
+## Donations
 
-- **TRX(Tron)/USDT: `TGJetncBrGCQmkwpz9hfWDX5wv89ia6WqY`**
-- **TON(GRAM)/USDT: `UQA5x7v29RmYeBRIn_7ifX9Tk1HavjZJduiH8-oPe7tC6B4L`**
-- **BTC: `bc1q0am0h4l9arx3agcfntnkjm399t62vc9f8x0f0a`**
-- **SOL/USDT/USDC: `865FJALSh6rUxQAFyVAd3A6nfp22ZhwzZugG71q6phgL`**
-- **ETH/USDT/USDC: `0x34cEC6fCE7F607D24191F606c23DDB72A3857BFc`**
+| Network | Assets | Address |
+| --- | --- | --- |
+| TRON | TRX, USDT | `TGJetncBrGCQmkwpz9hfWDX5wv89ia6WqY` |
+| TON | TON (GRAM), USDT | `UQA5x7v29RmYeBRIn_7ifX9Tk1HavjZJduiH8-oPe7tC6B4L` |
+| Bitcoin | BTC | `bc1q0am0h4l9arx3agcfntnkjm399t62vc9f8x0f0a` |
+| Solana | SOL, USDT, USDC | `865FJALSh6rUxQAFyVAd3A6nfp22ZhwzZugG71q6phgL` |
+| Ethereum | ETH, USDT, USDC | `0x34cEC6fCE7F607D24191F606c23DDB72A3857BFc` |
 
 ## Recommended tools
 
@@ -102,4 +99,4 @@ docker compose down remnanode && docker compose up -d remnanode && docker compos
 
 ## License
 
-[Mozilla Public License Version 2.0](https://github.com/MakostaDev/UwURay/blob/main/LICENSE)
+[Mozilla Public License 2.0](LICENSE)
