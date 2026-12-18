@@ -9,7 +9,6 @@ import (
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/platform"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/stats"
@@ -38,11 +37,6 @@ var nonPeerPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("192.0.0.0/24"),
 	netip.MustParsePrefix("240.0.0.0/4"),
 }
-
-// bridgeUser is the bridge account (Remnawave puts the user ID in the email). It carries other people's traffic
-// between nodes, so marking it would hit everyone behind the bridge, and caching its peers would let one of them
-// make the others' traffic look like bittorrent. XRAY_BITTORRENT_BRIDGE overrides it; set empty, there is no bridge account
-var bridgeUser = platform.NewEnvFlag("xray.bittorrent.bridge").GetValue(func() string { return "34" })
 
 // EncryptedHeader is the result of SniffEncrypted. Its zero value is a peer cache hit.
 type EncryptedHeader struct {
@@ -265,11 +259,10 @@ func sharedKey(ctx context.Context, user string) bool {
 	return om != nil && om.Count() > sharedKeyIPs
 }
 
-// RememberPeer records a flow sniffed as bittorrent: caches its destination and counts it as evidence against its user.
-// Browser requests and flows of no user or of the bridge account are ignored
+// RememberPeer records BitTorrent evidence and eligible peers for an identified user.
 func RememberPeer(ctx context.Context, h *SniffHeader) {
 	user := userFromContext(ctx)
-	if h.browser || user == "" || user == bridgeUser {
+	if h.browser || user == "" {
 		return
 	}
 	now := time.Now()
