@@ -14,9 +14,15 @@ UwURay is a fork of [Xray-core](https://github.com/XTLS/Xray-core) based on [Mak
 - **VLESS and Trojan** allow outbound connections without transport encryption.
 - **Linux releases** include binaries and checksums for x86-64 and ARM64.
 
-### Encrypted BitTorrent
+### BitTorrent routing
 
-Enable payload sniffing on the inbound with `"sniffing": { "enabled": true }` and keep `metadataOnly` off. A routing rule with `"protocol": ["bittorrent"]` also matches two types of suspected encrypted traffic.
+Enable payload sniffing on the inbound with `"sniffing": { "enabled": true }` and keep `metadataOnly` off. To block BitTorrent only on selected inbounds, add a rule like this to `routing.rules` before your catch-all rule. Replace `public-in` with your inbound tag and `BLOCK` with the tag of your blocking outbound.
+
+```json
+{ "inboundTag": ["public-in"], "protocol": ["bittorrent"], "outboundTag": "BLOCK" }
+```
+
+The `bittorrent` rule matches direct signatures and both encrypted traffic indicators below.
 
 | Protocol | When it matches |
 | --- | --- |
@@ -25,9 +31,8 @@ Enable payload sniffing on the inbound with `"sniffing": { "enabled": true }` an
 
 **False positives are possible.** While a user is marked, `bittorrent-mse` can also match encrypted connections such as Shadowsocks, obfs4 and MTProto proxies.
 
-UwURay identifies users by account email, falling back to the client IP when no email is available.
+The `inboundTag` filter limits where the rule applies. User marks and cached peers are shared across inbounds by account email, falling back to the client IP when no email is available.
 
-- **Bridge account.** By default, UwURay skips user marking and peer caching for email `34`, the Remnawave ID of `bridge_user`. Set `XRAY_BITTORRENT_BRIDGE` to another email or an empty string to disable this exemption.
 - **Shared keys.** With `"statsUserOnline": true` in the user’s policy, accounts connected from more than eight IPs at once are exempt from `bittorrent-mse`.
 - **Browser requests.** HTTP requests with a `User-Agent` starting with `Mozilla/` neither mark the user nor add the destination to the peer cache.
 
