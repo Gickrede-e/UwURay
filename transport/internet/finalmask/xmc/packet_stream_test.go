@@ -57,6 +57,30 @@ func TestPacketStreamKeepAliveDoesNotDeadlockFullDuplex(t *testing.T) {
 	})
 }
 
+func TestServerKeepAliveRechecksIdleAfterFlush(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ids := latestProtocolVersion.configuration
+		var wire bytes.Buffer
+		server := newTickStream(bytes.NewReader(nil), &wire, false, ids, DefaultDataChannel, DefaultPaddingChannel)
+		defer server.Stop()
+		if _, err := server.Write([]byte("payload")); err != nil {
+			t.Fatal(err)
+		}
+		if err := server.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		before := wire.Len()
+
+		// A timer that fired during the flush only gets the writer after the data.
+		if err := server.writeKeepAlive(ids.clientboundKeepAlive, 1); err != nil {
+			t.Fatal(err)
+		}
+		if before == 0 || wire.Len() != before {
+			t.Fatalf("wire length after flush = %d, after pending keep-alive = %d", before, wire.Len())
+		}
+	})
+}
+
 func TestServerKeepAliveWaitsForIdle(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ids := latestProtocolVersion.configuration

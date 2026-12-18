@@ -54,7 +54,8 @@ type tickStream struct {
 	readMu  sync.Mutex
 	pending []byte
 
-	writeMu sync.Mutex
+	writeMu       sync.Mutex
+	lastDataWrite time.Time
 
 	queueMu   sync.Mutex
 	queueCond *sync.Cond
@@ -63,7 +64,6 @@ type tickStream struct {
 
 	keepAliveID      atomic.Int64
 	keepAliveReplies chan Long
-	lastDataWriteNs  atomic.Int64
 	done             chan struct{}
 	stopOnce         sync.Once
 }
@@ -133,7 +133,7 @@ func (s *tickStream) flushTick() error {
 		return fmt.Errorf("write minecraft tick: %w", err)
 	}
 	if len(data) > 0 {
-		s.lastDataWriteNs.Store(time.Now().UnixNano())
+		s.lastDataWrite = time.Now()
 	}
 	return nil
 }
@@ -155,7 +155,7 @@ func (s *tickStream) Flush() error {
 	}
 	_, err := s.writer.Write(batch.Bytes())
 	if err == nil {
-		s.lastDataWriteNs.Store(time.Now().UnixNano())
+		s.lastDataWrite = time.Now()
 	}
 	return err
 }
@@ -329,6 +329,10 @@ func parseCustomPayload(packet *mcPacket, dataChannel string) ([]byte, bool, err
 func (s *tickStream) writeKeepAlive(packetID int, id Long) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	// A data tick may finish while the server is waiting for the write lock.
+	if !s.isClient && time.Since(s.lastDataWrite) < keepAlivePeriod {
+		return nil
+	}
 	if err := writePacket(s.writer, packetID, &id); err != nil {
 		return fmt.Errorf("write minecraft keep-alive: %w", err)
 	}
@@ -367,10 +371,6 @@ func (s *tickStream) keepAliveLoop() {
 	for {
 		select {
 		case <-ticker.C:
-			// Padding ticks continue while idle. Only actual data should postpone a ping.
-			if time.Since(time.Unix(0, s.lastDataWriteNs.Load())) < keepAlivePeriod {
-				continue
-			}
 			id := Long(s.keepAliveID.Add(1))
 			if err := s.writeKeepAlive(s.packetIDs.clientboundKeepAlive, id); err != nil {
 				return
