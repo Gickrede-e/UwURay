@@ -95,7 +95,8 @@ func TestBitTorrentRoutingOnUDPLinks(t *testing.T) {
 	common.Must(err)
 	const (
 		payload = `{"enabled":true}`
-		sink    = `{"network":"udp","protocol":["bittorrent"],"outboundTag":"sink"}`
+		other   = `{"inboundTag":["other"],"protocol":["bittorrent"],"outboundTag":"blocked"}`
+		sink    = other + `,{"inboundTag":["local"],"network":"udp","protocol":["bittorrent"],"outboundTag":"sink"}`
 		allow   = `{"network":"udp","outboundTag":"blocked"}`
 		direct  = `{"protocol":["bittorrent"],"outboundTag":"blocked"}`
 	)
@@ -123,7 +124,7 @@ func TestBitTorrentRoutingOnUDPLinks(t *testing.T) {
 			defer server.Close()
 			inbound := &net.UDPAddr{IP: loopback.IP, Port: int(udp.PickPort())}
 			config := fmt.Sprintf(`{
-				"inbounds": [{"listen": "127.0.0.1", "port": %d, "protocol": "tunnel", "sniffing": %s,
+				"inbounds": [{"tag": "local", "listen": "127.0.0.1", "port": %d, "protocol": "tunnel", "sniffing": %s,
 					"settings": {"network": "udp", "address": "127.0.0.1", "port": %d}}],
 				"routing": {"rules": [%s]},
 				"outbounds": [{"protocol":"freedom","tag":"blocked"}, {"protocol":"blackhole","tag":"sink"}]
