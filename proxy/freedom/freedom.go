@@ -287,6 +287,10 @@ func (h *Handler) blackhole(ctx context.Context, input buf.Reader, output buf.Wr
 		// Sleep a little here to make sure the reply is sent to client.
 		time.Sleep(time.Second)
 	}
+	if dest.Network == net.Network_UDP && h.config.GetDrainUdp() {
+		proxy.DropUDP(ctx, input)
+		return nil
+	}
 	done := make(chan struct{})
 	go func() { // a DispatchLink inbound's reader ignores Interrupt, so don't wait for this copy
 		_ = buf.Copy(input, buf.Discard)

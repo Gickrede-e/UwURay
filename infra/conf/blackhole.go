@@ -44,5 +44,5 @@ func (v *BlackholeConfig) Build() (proto.Message, error) {
 		}
 	}
 
-	return &freedom.Config{Firewall: []*freedom.FirewallConfig{rule}}, nil
+	return &freedom.Config{Firewall: []*freedom.FirewallConfig{rule}, DrainUdp: true}, nil
 }

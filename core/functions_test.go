@@ -99,20 +99,27 @@ func TestBitTorrentRoutingOnUDPLinks(t *testing.T) {
 		sink    = `{"network":"udp","protocol":["bittorrent"],"outboundTag":"sink"}`
 		allow   = `{"network":"udp","outboundTag":"blocked"}`
 		direct  = `{"protocol":["bittorrent"],"outboundTag":"blocked"}`
+		legacy  = `{"protocol":"blackhole","tag":"sink"}`
+		block   = `{"protocol":"block","tag":"sink"}`
+		full    = `{"protocol":"freedom","tag":"sink","settings":{"firewall":[{"action":"block"}]}}`
+		partial = `{"protocol":"freedom","tag":"sink","settings":{"firewall":[{"action":"block","network":"udp"}]}}`
 	)
 	start := []byte("start")
 	for _, tc := range []struct {
-		name, sniffing, rules string
-		first                 []byte
-		drop                  bool
+		name, sniffing, rules, outbound string
+		first                           []byte
+		drop                            bool
 	}{
-		{"initial protocol route", payload, direct + `,{"network":"udp","outboundTag":"sink"}`, tracker, false},
-		{"protocol blackhole", payload, sink, start, true},
-		{"earlier allow", payload, allow + "," + sink, start, false},
-		{"disabled", `{"enabled":false}`, sink, start, false},
-		{"metadata only", `{"enabled":true,"metadataOnly":true}`, sink, start, false},
-		{"no rules", payload, "", start, false},
-		{"direct named blocked", payload, direct, start, false},
+		{"initial protocol route", payload, direct + `,{"network":"udp","outboundTag":"sink"}`, legacy, tracker, false},
+		{"protocol blackhole", payload, sink, legacy, start, true},
+		{"block alias", payload, sink, block, start, true},
+		{"unconditional firewall", payload, sink, full, start, true},
+		{"conditional firewall", payload, sink, partial, start, false},
+		{"earlier allow", payload, allow + "," + sink, legacy, start, false},
+		{"disabled", `{"enabled":false}`, sink, legacy, start, false},
+		{"metadata only", `{"enabled":true,"metadataOnly":true}`, sink, legacy, start, false},
+		{"no rules", payload, "", legacy, start, false},
+		{"direct named blocked", payload, direct, legacy, start, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			loopback := &net.UDPAddr{IP: net.LocalHostIP.IP()}
@@ -127,8 +134,8 @@ func TestBitTorrentRoutingOnUDPLinks(t *testing.T) {
 				"inbounds": [{"listen": "127.0.0.1", "port": %d, "protocol": "tunnel", "sniffing": %s,
 					"settings": {"network": "udp", "address": "127.0.0.1", "port": %d}}],
 				"routing": {"rules": [%s]},
-				"outbounds": [{"protocol":"freedom","tag":"blocked"}, {"protocol":"blackhole","tag":"sink"}]
-			}`, inbound.Port, tc.sniffing, server.LocalAddr().(*net.UDPAddr).Port, tc.rules)
+				"outbounds": [{"protocol":"freedom","tag":"blocked"}, %s]
+			}`, inbound.Port, tc.sniffing, server.LocalAddr().(*net.UDPAddr).Port, tc.rules, tc.outbound)
 			instance, err := core.StartInstance("json", []byte(config))
 			common.Must(err)
 			defer instance.Close()

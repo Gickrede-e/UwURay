@@ -22,6 +22,7 @@ func TestHTTPResponseJSON(t *testing.T) {
 			}`,
 			Parser: loadJSON(creator),
 			Output: &freedom.Config{
+				DrainUdp: true,
 				Firewall: []*freedom.FirewallConfig{{
 					Action:   freedom.RuleAction_Block,
 					Delay:    &freedom.Range{},
@@ -34,6 +35,7 @@ func TestHTTPResponseJSON(t *testing.T) {
 			Input:  `{}`,
 			Parser: loadJSON(creator),
 			Output: &freedom.Config{
+				DrainUdp: true,
 				Firewall: []*freedom.FirewallConfig{{
 					Action:   freedom.RuleAction_Block,
 					Delay:    &freedom.Range{},
@@ -59,6 +61,7 @@ func TestCustomResponseJSON(t *testing.T) {
 			}`,
 			Parser: loadJSON(creator),
 			Output: &freedom.Config{
+				DrainUdp: true,
 				Firewall: []*freedom.FirewallConfig{{
 					Action:   freedom.RuleAction_Block,
 					Delay:    &freedom.Range{},

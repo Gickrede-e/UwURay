@@ -6,11 +6,91 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/session"
 )
+
+func TestIsBlackholeRequiresAnActiveUnconditionalFirstBlock(t *testing.T) {
+	block := &FirewallConfig{Action: RuleAction_Block}
+	for _, tc := range []struct {
+		name   string
+		rules  []*FirewallConfig
+		dialer bool
+		want   bool
+	}{
+		{"empty", nil, false, false},
+		{"block first", []*FirewallConfig{block, {Action: RuleAction_Allow}}, false, true},
+		{"allow first", []*FirewallConfig{{Action: RuleAction_Allow}, block}, false, false},
+		{"UDP only", []*FirewallConfig{{Action: RuleAction_Block, Networks: []net.Network{net.Network_UDP}}}, false, false},
+		{"dialer proxy", []*FirewallConfig{block}, true, false},
+	} {
+		h := &Handler{usesDialerProxy: tc.dialer}
+		if err := h.Init(&Config{Firewall: tc.rules}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := h.IsBlackhole(); got != tc.want {
+			t.Errorf("%s: IsBlackhole = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestOnlyLegacyUDPBlocksDrainUntilCanceled(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		network net.Network
+		legacy  bool
+	}{
+		{"legacy UDP", net.Network_UDP, true},
+		{"legacy TCP", net.Network_TCP, true},
+		{"zero delay UDP firewall", net.Network_UDP, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := new(Handler)
+				rule := &FirewallConfig{Action: RuleAction_Block, Delay: &Range{}}
+				if err := h.Init(&Config{DrainUdp: tc.legacy, Firewall: []*FirewallConfig{rule}}, nil); err != nil {
+					t.Fatal(err)
+				}
+				target := net.Destination{Network: tc.network, Address: net.LocalHostIP, Port: 443}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: target}})
+				reader, writer := pipe.New()
+				defer writer.Close()
+				done := make(chan error, 1)
+				go func() { done <- h.Process(ctx, &buf.Link{Reader: reader, Writer: buf.Discard}) }()
+
+				if tc.legacy && tc.network == net.Network_UDP {
+					for range 5 {
+						time.Sleep(20 * time.Second)
+						if err := writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes([]byte("data"))}); err != nil {
+							t.Fatal(err)
+						}
+						synctest.Wait()
+						if len(done) != 0 {
+							t.Fatal("closed an active UDP association")
+						}
+					}
+					cancel()
+				}
+				synctest.Wait()
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+				default:
+					t.Fatal("block did not finish immediately")
+				}
+			})
+		})
+	}
+}
 
 func TestUnconditionalBlockFastPath(t *testing.T) {
 	for _, network := range []net.Network{net.Network_TCP, net.Network_UDP} {

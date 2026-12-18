@@ -70,4 +70,6 @@ message Config {
   Fragment fragment = 5;
   repeated Noise noises = 7;
   repeated FirewallConfig firewall = 8;
+  // Legacy block/blackhole outbounds hold rejected UDP associations until idle.
+  bool drain_udp = 9;
 }
