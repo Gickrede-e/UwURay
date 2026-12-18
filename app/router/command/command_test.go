@@ -10,12 +10,11 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/xtls/xray-core/app/router"
 	. "github.com/xtls/xray-core/app/router/command"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/features/outbound"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/testing/mocks"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -286,8 +285,8 @@ func TestServiceTestRoute(t *testing.T) {
 	r := new(router.Router)
 	mockCtl := gomock.NewController(t)
 	defer mockCtl.Finish()
-	mockSelector := mocks.NewOutboundHandlerSelector(mockCtl)
-	mockSelector.EXPECT().Select([]string{"exit-"}).Return([]string{"exit-a", "exit-b", "exit-c"}).AnyTimes()
+	mockManager := mocks.NewOutboundManager(mockCtl)
+	mockManager.EXPECT().Select([]string{"exit-"}).Return([]string{"exit-a", "exit-b", "exit-c"}).AnyTimes()
 	common.Must(r.Init(context.TODO(), &router.Config{
 		Rule: []*router.RoutingRule{
 			{
@@ -332,10 +331,7 @@ func TestServiceTestRoute(t *testing.T) {
 			Strategy:         "userHash",
 			OutboundSelector: []string{"exit-"},
 		}},
-	}, mocks.NewDNSClient(mockCtl), struct {
-		outbound.Manager
-		outbound.HandlerSelector
-	}{mocks.NewOutboundManager(mockCtl), mockSelector}, nil))
+	}, mocks.NewDNSClient(mockCtl), mockManager, nil))
 
 	lis := bufconn.Listen(1024 * 1024)
 	bufDialer := func(context.Context, string) (net.Conn, error) {

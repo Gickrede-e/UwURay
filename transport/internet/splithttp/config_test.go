@@ -82,6 +82,11 @@ func Test_GetNormalizedPath(t *testing.T) {
 	}
 }
 
+func Test_GetNormalizedScStreamUpServerSecs(t *testing.T) {
+	config := &Config{ScStreamUpServerSecs: &RangeConfig{From: 0, To: 2}}
+	assert.Equal(t, &RangeConfig{From: 1, To: 2}, config.GetNormalizedScStreamUpServerSecs())
+}
+
 func Test_FillPacketRequest_GetBody(t *testing.T) {
 	data := []byte("hello xray")
 	payload := buf.MergeBytes(nil, data)

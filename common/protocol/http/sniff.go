@@ -42,7 +42,6 @@ func (h *SniffHeader) Domain() string {
 var (
 	spaceByte     = []byte(" ")
 	schemeSepByte = []byte("://")
-	crlfByte      = []byte("\r\n")
 	colonByte     = []byte(":")
 	hostKeyByte   = []byte("host")
 	httpVerPrefix = []byte("HTTP/1.")
@@ -77,6 +76,11 @@ func isValidMethodToken(b []byte) bool {
 	return true
 }
 
+func cutLine(b []byte) ([]byte, []byte, bool) {
+	line, rest, found := bytes.Cut(b, []byte{'\n'})
+	return bytes.TrimSuffix(line, []byte{'\r'}), rest, found
+}
+
 func SniffHTTP(b []byte, c context.Context) (*SniffHeader, error) {
 	attrs := make(map[string]string)
 
@@ -88,7 +92,7 @@ func SniffHTTP(b []byte, c context.Context) (*SniffHeader, error) {
 		return nil, errNotHTTP
 	}
 
-	req, afterReqLine, found := bytes.Cut(b, crlfByte)
+	req, afterReqLine, found := cutLine(b)
 	if !found {
 		return nil, common.ErrNoClue
 	}
@@ -148,7 +152,7 @@ func SniffHTTP(b []byte, c context.Context) (*SniffHeader, error) {
 
 	rest = afterReqLine
 	for {
-		line, tail, found := bytes.Cut(rest, crlfByte)
+		line, tail, found := cutLine(rest)
 		if !found {
 			return nil, common.ErrNoClue
 		}

@@ -5,14 +5,14 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/app/proxyman"
 	outbound_manager "github.com/xtls/xray-core/app/proxyman/outbound"
 	. "github.com/xtls/xray-core/app/router"
+	routing_session "github.com/xtls/xray-core/app/router/session"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/outbound"
-	routing_session "github.com/xtls/xray-core/features/routing/session"
 )
 
 func TestUserHashAssignments(t *testing.T) {

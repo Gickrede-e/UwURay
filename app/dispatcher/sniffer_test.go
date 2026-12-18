@@ -13,27 +13,23 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/core"
-	feature_stats "github.com/xtls/xray-core/features/stats"
+	"github.com/xtls/xray-core/core/runtime"
 )
-
-const xrayKey core.XrayKey = 1
 
 var testRuns atomic.Int32
 
 func TestSnifferBitTorrentPeerCache(t *testing.T) {
 	user := fmt.Sprint("sniffer-test-", testRuns.Add(1)) // the peer cache is process-wide
-	v, err := core.New(&core.Config{App: []*serial.TypedMessage{serial.ToTypedMessage(&stats.Config{})}})
+	sm, err := stats.NewManager(context.Background(), &stats.Config{})
 	common.Must(err)
+	ctx := runtime.ContextWithInstance(context.Background(), &runtime.Instance{Stats: sm})
 	flow := func(email string, dest net.Destination) context.Context {
-		ctx := session.ContextWithInbound(context.WithValue(context.Background(), xrayKey, v),
-			&session.Inbound{User: &protocol.MemoryUser{Email: email}})
-		return session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: dest}})
+		flowCtx := session.ContextWithInbound(ctx, &session.Inbound{User: &protocol.MemoryUser{Email: email}})
+		return session.ContextWithOutbounds(flowCtx, []*session.Outbound{{Target: dest}})
 	}
 	sniff := func(ctx context.Context, payload []byte, network net.Network) (SniffResult, error) {
-		return NewSniffer(ctx).Sniff(ctx, payload, network)
+		return NewSniffer(nil).Sniff(ctx, payload, network)
 	}
 	peer := net.ParseAddress("203.0.113.77")
 	udpCtx := flow(user, net.UDPDestination(peer, 51413))
@@ -69,7 +65,7 @@ func TestSnifferBitTorrentPeerCache(t *testing.T) {
 
 	// a key online from many addresses is shared: it may be marked, but MSE shape is not applied to it
 	shared := user + "-shared"
-	om, err := v.GetFeature(feature_stats.ManagerType()).(feature_stats.Manager).GetOrRegisterOnlineMap("user>>>" + shared + ">>>online")
+	om, err := sm.GetOrRegisterOnlineMap("user>>>" + shared + ">>>online")
 	common.Must(err)
 	for i := range 9 {
 		om.AddIP(fmt.Sprint("192.0.2.", i+1))

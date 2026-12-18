@@ -3,6 +3,7 @@ package dispatcher
 import (
 	"context"
 
+	"github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
@@ -11,7 +12,6 @@ import (
 	"github.com/xtls/xray-core/common/protocol/http"
 	"github.com/xtls/xray-core/common/protocol/quic"
 	"github.com/xtls/xray-core/common/protocol/tls"
-	"github.com/xtls/xray-core/common/session"
 )
 
 type SniffResult interface {
@@ -46,8 +46,8 @@ func rememberPeer(c context.Context) func(*bittorrent.SniffHeader, error) (Sniff
 	}
 }
 
-func NewSniffer(ctx context.Context) *Sniffer {
-	return newSniffer(ctx, nil)
+func NewSniffer(fakeDNS dns.FakeDNSEngine) *Sniffer {
+	return newSniffer(fakeDNS, nil, net.Destination{})
 }
 
 // UDP HTTP headers must fit in one datagram, and a mixed batch has no single HTTP peer.
@@ -65,11 +65,7 @@ func (r *cachedReader) firstUDPDatagram(payload []byte, target net.Destination) 
 	return payload[:r.cache[0].Len()]
 }
 
-func newSniffer(ctx context.Context, reader *cachedReader) *Sniffer {
-	var target net.Destination
-	if outbounds := session.OutboundsFromContext(ctx); len(outbounds) > 0 {
-		target = outbounds[len(outbounds)-1].Target
-	}
+func newSniffer(fakeDNS dns.FakeDNSEngine, reader *cachedReader, target net.Destination) *Sniffer {
 	sniffUDP := func(c context.Context, b []byte) (SniffResult, error) {
 		if reader == nil {
 			return rememberPeer(c)(bittorrent.SniffUDP(b))
@@ -115,13 +111,10 @@ func newSniffer(ctx context.Context, reader *cachedReader) *Sniffer {
 			{func(c context.Context, b []byte) (SniffResult, error) { return bittorrent.SniffEncrypted(c, b) }, false, net.Network_TCP},
 		},
 	}
-	if sniffer, err := newFakeDNSSniffer(ctx); err == nil {
-		others := ret.sniffer
-		ret.sniffer = append(ret.sniffer, sniffer)
-		fakeDNSThenOthers, err := newFakeDNSThenOthers(ctx, sniffer, others)
-		if err == nil {
-			ret.sniffer = append([]protocolSnifferWithMetadata{fakeDNSThenOthers}, ret.sniffer...)
-		}
+	if fakeDNS != nil {
+		combined := newFakeDNSThenOthers(fakeDNS, ret.sniffer)
+		ret.sniffer = append([]protocolSnifferWithMetadata{combined}, ret.sniffer...)
+		ret.sniffer = append(ret.sniffer, newFakeDNSSniffer(fakeDNS))
 	}
 	return ret
 }
