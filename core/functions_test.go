@@ -3,6 +3,8 @@ package core_test
 import (
 	"context"
 	"crypto/rand"
+	"encoding/hex"
+	"fmt"
 	"io"
 	"testing"
 	"time"
@@ -85,6 +87,80 @@ func TestXrayDial(t *testing.T) {
 
 	if r := cmp.Diff(xor(receive), payload); r != "" {
 		t.Error(r)
+	}
+}
+
+func TestBitTorrentRoutingOnUDPLinks(t *testing.T) {
+	tracker, err := hex.DecodeString("0000041727101980000000001a2b3c4d")
+	common.Must(err)
+	const (
+		payload = `{"enabled":true}`
+		sink    = `{"network":"udp","protocol":["bittorrent"],"outboundTag":"sink"}`
+		allow   = `{"network":"udp","outboundTag":"blocked"}`
+		direct  = `{"protocol":["bittorrent"],"outboundTag":"blocked"}`
+	)
+	start := []byte("start")
+	for _, tc := range []struct {
+		name, sniffing, rules string
+		first                 []byte
+		drop                  bool
+	}{
+		{"initial protocol route", payload, direct + `,{"network":"udp","outboundTag":"sink"}`, tracker, false},
+		{"protocol blackhole", payload, sink, start, true},
+		{"earlier allow", payload, allow + "," + sink, start, false},
+		{"disabled", `{"enabled":false}`, sink, start, false},
+		{"metadata only", `{"enabled":true,"metadataOnly":true}`, sink, start, false},
+		{"no rules", payload, "", start, false},
+		{"direct named blocked", payload, direct, start, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loopback := &net.UDPAddr{IP: net.LocalHostIP.IP()}
+			client, err := net.ListenUDP("udp4", loopback)
+			common.Must(err)
+			defer client.Close()
+			server, err := net.ListenUDP("udp4", loopback)
+			common.Must(err)
+			defer server.Close()
+			inbound := &net.UDPAddr{IP: loopback.IP, Port: int(udp.PickPort())}
+			config := fmt.Sprintf(`{
+				"inbounds": [{"listen": "127.0.0.1", "port": %d, "protocol": "tunnel", "sniffing": %s,
+					"settings": {"network": "udp", "address": "127.0.0.1", "port": %d}}],
+				"routing": {"rules": [%s]},
+				"outbounds": [{"protocol":"freedom","tag":"blocked"}, {"protocol":"blackhole","tag":"sink"}]
+			}`, inbound.Port, tc.sniffing, server.LocalAddr().(*net.UDPAddr).Port, tc.rules)
+			instance, err := core.StartInstance("json", []byte(config))
+			common.Must(err)
+			defer instance.Close()
+
+			expect := func(socket *net.UDPConn, want []byte) *net.UDPAddr {
+				t.Helper()
+				var packet [64]byte
+				common.Must(socket.SetReadDeadline(time.Now().Add(3 * time.Second)))
+				n, peer, err := socket.ReadFromUDP(packet[:])
+				if err != nil {
+					t.Fatalf("waiting for %q: %v", want, err)
+				}
+				if string(packet[:n]) != string(want) {
+					t.Fatalf("got %x, want %x", packet[:n], want)
+				}
+				return peer
+			}
+			checkDirection := func(from, to *net.UDPConn, relay *net.UDPAddr, marker string) {
+				t.Helper()
+				common.Must2(from.WriteToUDP(tracker, relay))
+				common.Must2(from.WriteToUDP([]byte(marker), relay))
+				if !tc.drop {
+					expect(to, tracker)
+				}
+				expect(to, []byte(marker))
+			}
+
+			common.Must2(client.WriteToUDP(tc.first, inbound))
+			peer := expect(server, tc.first)
+
+			checkDirection(client, server, inbound, "uplink")
+			checkDirection(server, client, peer, "downlink")
+		})
 	}
 }
 

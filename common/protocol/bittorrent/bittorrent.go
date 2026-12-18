@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/buf"
+	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 )
 
@@ -51,22 +53,40 @@ func SniffUDP(b []byte) (*SniffHeader, error) {
 		return nil, common.ErrNoClue
 	}
 
-	sh, err := sniffUTP(b)
-	if err == nil {
-		return sh, nil
+	switch b[0] {
+	case 0x41:
+		return sniffUTP(b)
+	case 0:
+		return sniffUDPTracker(b)
+	case 'd':
+		return sniffDHT(b)
 	}
-
-	sh, err = sniffUDPTracker(b)
-	if err == nil {
-		return sh, nil
-	}
-
-	sh, err = sniffDHT(b)
-	if err == nil {
-		return sh, nil
-	}
-
 	return nil, errNotBittorrent
+}
+
+// SniffUDPBatch selects the strongest evidence from complete datagrams within the sniffing budget.
+// Mixed destinations need per-packet checks to avoid attributing traffic to the wrong peer.
+func SniffUDPBatch(mb buf.MultiBuffer, target net.Destination, budget int32) (*SniffHeader, error) {
+	var best *SniffHeader
+	for _, b := range mb {
+		if b == nil {
+			continue
+		}
+		if b.UDP != nil && *b.UDP != target {
+			return nil, errNotBittorrent
+		}
+		budget -= b.Len()
+		if budget < 0 || (best != nil && !best.weak) {
+			continue
+		}
+		if h, err := SniffUDP(b.Bytes()); err == nil {
+			best = h
+		}
+	}
+	if best == nil {
+		return nil, errNotBittorrent
+	}
+	return best, nil
 }
 
 func sniffUTP(b []byte) (*SniffHeader, error) {

@@ -148,6 +148,29 @@ func TestLeastLoadBalancer(t *testing.T) {
 	}
 }*/
 
+func TestLateProtocolCheckSkipsDNSWithoutProtocolRules(t *testing.T) {
+	config := &Config{
+		DomainStrategy: Config_IpOnDemand,
+		Rule: []*RoutingRule{{
+			TargetTag: &RoutingRule_Tag{Tag: "local"},
+			Ip: []*geodata.IPRule{{Value: &geodata.IPRule_Custom{Custom: &geodata.CIDRRule{
+				Cidr: &geodata.CIDR{Ip: []byte{192, 168, 0, 0}, Prefix: 16},
+			}}}},
+		}},
+	}
+	ctrl := gomock.NewController(t)
+	r := new(Router)
+	common.Must(r.Init(context.Background(), config, mocks.NewDNSClient(ctrl), mocks.NewOutboundManager(ctrl), nil))
+	ctx := &routing_session.Context{
+		Content:  &session.Content{Protocol: "bittorrent"},
+		Outbound: &session.Outbound{Target: net.UDPDestination(net.DomainAddress("example.com"), 443)},
+	}
+
+	if r.IsProtocolBlocked(ctx) {
+		t.Fatal("IP-only rule blocked a late protocol match")
+	}
+}
+
 func TestIPOnDemand(t *testing.T) {
 	config := &Config{
 		DomainStrategy: Config_IpOnDemand,
