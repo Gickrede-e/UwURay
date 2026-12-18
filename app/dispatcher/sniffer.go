@@ -11,6 +11,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol/http"
 	"github.com/xtls/xray-core/common/protocol/quic"
 	"github.com/xtls/xray-core/common/protocol/tls"
+	"github.com/xtls/xray-core/common/session"
 )
 
 type SniffResult interface {
@@ -46,6 +47,39 @@ func rememberPeer(c context.Context) func(*bittorrent.SniffHeader, error) (Sniff
 }
 
 func NewSniffer(ctx context.Context) *Sniffer {
+	return newSniffer(ctx, nil)
+}
+
+// UDP HTTP headers must fit in one datagram, and a mixed batch has no single HTTP peer.
+func (r *cachedReader) firstUDPDatagram(payload []byte, target net.Destination) []byte {
+	r.Lock()
+	defer r.Unlock()
+	if len(r.cache) == 0 || int(r.cache[0].Len()) > len(payload) {
+		return nil
+	}
+	for _, b := range r.cache {
+		if b != nil && b.UDP != nil && *b.UDP != target {
+			return nil
+		}
+	}
+	return payload[:r.cache[0].Len()]
+}
+
+func newSniffer(ctx context.Context, reader *cachedReader) *Sniffer {
+	var target net.Destination
+	if outbounds := session.OutboundsFromContext(ctx); len(outbounds) > 0 {
+		target = outbounds[len(outbounds)-1].Target
+	}
+	sniffUDP := func(c context.Context, b []byte) (SniffResult, error) {
+		if reader == nil {
+			return rememberPeer(c)(bittorrent.SniffUDP(b))
+		}
+		reader.Lock()
+		h, err := bittorrent.SniffUDPBatch(reader.cache, target, int32(len(b)))
+		reader.sniffedBitTorrent = err == nil
+		reader.Unlock()
+		return rememberPeer(c)(h, err)
+	}
 	sniffHTTPWithBT := func(c context.Context, b []byte) (SniffResult, error) {
 		h, err := http.SniffHTTP(b, c)
 		if err == nil {
@@ -65,9 +99,17 @@ func NewSniffer(ctx context.Context) *Sniffer {
 				return rememberPeer(c)(bittorrent.SniffBitTorrent(b))
 			}, false, net.Network_TCP},
 
-			{func(c context.Context, b []byte) (SniffResult, error) { return sniffHTTPWithBT(c, b) }, false, net.Network_UDP},
+			{func(c context.Context, b []byte) (SniffResult, error) {
+				if reader != nil {
+					b = reader.firstUDPDatagram(b, target)
+					if len(b) == 0 {
+						return nil, errUnknownContent
+					}
+				}
+				return sniffHTTPWithBT(c, b)
+			}, false, net.Network_UDP},
 			{func(c context.Context, b []byte) (SniffResult, error) { return quic.SniffQUIC(b) }, false, net.Network_UDP},
-			{func(c context.Context, b []byte) (SniffResult, error) { return rememberPeer(c)(bittorrent.SniffUDP(b)) }, false, net.Network_UDP},
+			{sniffUDP, false, net.Network_UDP},
 		},
 		fallback: []protocolSnifferWithMetadata{
 			{func(c context.Context, b []byte) (SniffResult, error) { return bittorrent.SniffEncrypted(c, b) }, false, net.Network_TCP},

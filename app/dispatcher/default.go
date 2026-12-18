@@ -28,8 +28,10 @@ var errSniffingTimeout = errors.New("timeout on sniffing")
 
 type cachedReader struct {
 	sync.Mutex
-	reader buf.TimeoutReader // *pipe.Reader or *buf.TimeoutWrapperReader
-	cache  buf.MultiBuffer
+	reader            buf.TimeoutReader // *pipe.Reader or *buf.TimeoutWrapperReader
+	cache             buf.MultiBuffer
+	sniffedBitTorrent bool
+	udpFilter         *udpFilter
 }
 
 func (r *cachedReader) Cache(b *buf.Buffer, deadline time.Duration) error {
@@ -51,33 +53,49 @@ func (r *cachedReader) Cache(b *buf.Buffer, deadline time.Duration) error {
 
 func (r *cachedReader) readInternal() buf.MultiBuffer {
 	r.Lock()
-	defer r.Unlock()
-
-	if r.cache != nil && !r.cache.IsEmpty() {
-		mb := r.cache
-		r.cache = nil
-		return mb
+	mb := r.cache
+	r.cache = nil
+	r.Unlock()
+	if mb.IsEmpty() {
+		return nil
 	}
+	if r.sniffedBitTorrent {
+		return mb // The initial routing decision already covered this batch.
+	}
+	return r.filterRequest(mb)
+}
 
-	return nil
+func (r *cachedReader) filterRequest(mb buf.MultiBuffer) buf.MultiBuffer {
+	if r.udpFilter != nil {
+		return r.udpFilter.filter(mb, true)
+	}
+	return mb
 }
 
 func (r *cachedReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
-	mb := r.readInternal()
-	if mb != nil {
+	if mb := r.readInternal(); mb != nil {
 		return mb, nil
 	}
-
-	return r.reader.ReadMultiBuffer()
+	mb, err := r.reader.ReadMultiBuffer()
+	return r.filterRequest(mb), err
 }
 
 func (r *cachedReader) ReadMultiBufferTimeout(timeout time.Duration) (buf.MultiBuffer, error) {
 	mb := r.readInternal()
-	if mb != nil {
-		return mb, nil
+	var err error
+	if mb == nil {
+		mb, err = r.reader.ReadMultiBufferTimeout(timeout)
+		if r.udpFilter == nil || mb.IsEmpty() {
+			return mb, err
+		}
+		mb = r.udpFilter.filter(mb, true)
 	}
-
-	return r.reader.ReadMultiBufferTimeout(timeout)
+	// CopyOnceTimeout forwards empty successes to writers that encode them as EOF.
+	if err == nil && mb.IsEmpty() {
+		buf.ReleaseMulti(mb)
+		return nil, buf.ErrReadTimeout
+	}
+	return mb, err
 }
 
 func (r *cachedReader) Interrupt() {
@@ -379,7 +397,7 @@ func sniffer(ctx context.Context, cReader *cachedReader, metadataOnly bool, netw
 	payload := buf.NewWithSize(32767)
 	defer payload.Release()
 
-	sniffer := NewSniffer(ctx)
+	sniffer := newSniffer(ctx, cReader)
 
 	metaresult, metadataErr := sniffer.SniffMetadata(ctx)
 
@@ -474,6 +492,9 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
 				errors.LogErrorInner(ctx, err, "failed to pick route for ", destination)
 			}
 			errors.LogInfo(ctx, "default route for ", destination)
+		}
+		if destination.Network == net.Network_UDP {
+			d.filterUDP(ctx, link, ob)
 		}
 	}
 

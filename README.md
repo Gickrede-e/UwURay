@@ -13,6 +13,22 @@ UwURay is a fork of [Xray-core](https://github.com/XTLS/Xray-core) with a few cu
 - Added a workflow to build Linux binaries for releases
 - Allowed VLESS/Trojan outbounds without encryption
 
+### BitTorrent over UDP
+
+The `bittorrent` detector recognizes the [UDP signatures used by VNM](https://github.com/lib4u/vnm/blob/4a1926a7df0105fdd054666cf7b1a06926762c0c/internal/infrastructure/nftables/render_p2p.go#L49-L68) for uTP connection requests, DHT messages and UDP tracker connect requests. Data packets alone cannot identify an established uTP transfer.
+
+Enable inbound payload sniffing with `"sniffing": { "enabled": true }` and keep `metadataOnly` off. If your `bittorrent` rule already sends both TCP and UDP to a blackhole, it covers these packets too. Leave `bittorrent` out of `destOverride`.
+
+To block only UDP, add this rule before any catch-all route. Replace `deny` with the tag of your `blackhole` outbound.
+
+```json
+{ "network": "udp", "protocol": ["bittorrent"], "outboundTag": "deny" }
+```
+
+Initial detection uses the normal routing rules. On an open UDP link, the detector also checks individual packets in both directions, on all ports. It drops a matching packet only when the first applicable rule explicitly matches the protocol and points directly to a blackhole. Earlier exceptions still apply.
+
+These later checks skip forced routes and do not rerun Lua scripts, select balancers or send webhooks. Only packets sent by the client can mark a user or populate the peer cache.
+
 ### Encrypted BitTorrent
 
 Besides plain signatures, sniffing reports encrypted BitTorrent, matched by a `"protocol": ["bittorrent"]` rule:

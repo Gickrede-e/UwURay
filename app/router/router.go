@@ -14,6 +14,8 @@ import (
 	"github.com/xtls/xray-core/features/outbound"
 	"github.com/xtls/xray-core/features/routing"
 	routing_dns "github.com/xtls/xray-core/features/routing/dns"
+	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/proxy/blackhole"
 )
 
 // Router is an implementation of routing.Router.
@@ -80,6 +82,32 @@ func (r *Router) PickRoute(ctx routing.Context) (routing.Route, error) {
 	return &Route{Context: ctx, outboundTag: tag, ruleTag: rule.RuleTag}, nil
 }
 
+// IsProtocolBlocked checks whether the first matching rule explicitly routes
+// the detected protocol to a blackhole without dispatching the flow again.
+func (r *Router) IsProtocolBlocked(ctx routing.Context) bool {
+	if r.script != nil || r.ohm == nil {
+		return false
+	}
+	rules := *r.rules.Load()
+	for _, candidate := range rules {
+		if candidate.protocolConditions == nil || !candidate.protocolConditions.Apply(ctx) || !r.isBlackhole(candidate.Tag) {
+			continue
+		}
+		rule, _, err := r.pickRouteFrom(ctx, rules)
+		return err == nil && rule.protocolConditions != nil && (rule.Tag == candidate.Tag || r.isBlackhole(rule.Tag))
+	}
+	return false
+}
+
+func (r *Router) isBlackhole(tag string) bool {
+	handler := r.ohm.GetHandler(tag)
+	if h, ok := handler.(proxy.GetOutbound); ok {
+		block, ok := h.GetOutbound().(*blackhole.Handler)
+		return ok && block != nil
+	}
+	return handler != nil && handler.ProxySettings().GetType() == serial.GetMessageType(&blackhole.Config{})
+}
+
 // AddRule implements routing.Router.
 func (r *Router) AddRule(config *serial.TypedMessage, shouldAppend bool) error {
 	inst, err := config.GetInstance()
@@ -123,14 +151,9 @@ func (r *Router) ReloadRules(config *Config, shouldAppend bool) error {
 	}
 
 	for _, rule := range config.Rule {
-		cond, err := rule.BuildCondition()
+		rr, err := rule.buildRule()
 		if err != nil {
 			return err
-		}
-		rr := &Rule{
-			Condition: cond,
-			Tag:       rule.GetTag(),
-			RuleTag:   rule.GetRuleTag(),
 		}
 		if rr.RuleTag != "" && existTags[rr.RuleTag] {
 			return errors.New("duplicate ruleTag ", rr.RuleTag)
@@ -199,6 +222,10 @@ func (r *Router) ListRule() []routing.Route {
 }
 
 func (r *Router) pickRouteInternal(ctx routing.Context) (*Rule, routing.Context, error) {
+	return r.pickRouteFrom(ctx, *r.rules.Load())
+}
+
+func (r *Router) pickRouteFrom(ctx routing.Context, rules []*Rule) (*Rule, routing.Context, error) {
 	// SkipDNSResolve is set from DNS module.
 	// the DOH remote server maybe a domain name,
 	// this prevents cycle resolving dead loop
@@ -207,8 +234,6 @@ func (r *Router) pickRouteInternal(ctx routing.Context) (*Rule, routing.Context,
 	if r.domainStrategy == Config_IpOnDemand && !skipDNSResolve {
 		ctx = routing_dns.ContextWithDNSClient(ctx, r.dns)
 	}
-
-	rules := *r.rules.Load()
 
 	for _, rule := range rules {
 		if rule.Apply(ctx) {
