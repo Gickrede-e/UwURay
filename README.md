@@ -1,45 +1,105 @@
 # UwURay
 
-UwURay is a fork of [Xray-core](https://github.com/XTLS/Xray-core) based on [MakostaDev/UwURay](https://github.com/MakostaDev/UwURay). It adds BitTorrent detection on active UDP sessions and stable outbound selection by account.
+UwURay — форк [Xray-core](https://github.com/XTLS/Xray-core) на базе [MakostaDev/UwURay](https://github.com/MakostaDev/UwURay). Здесь можно выборочно блокировать торренты, назначать каждому пользователю постоянный выход и настраивать маршруты по заголовкам и пути HTTP-запроса.
 
-[Download Linux binaries](https://github.com/Gickrede-e/UwURay/releases/latest) · [Remnawave Node setup](#remnawave-node) · [License](LICENSE)
+[Скачать для Linux](https://github.com/Gickrede-e/UwURay/releases/latest) · [Настроить Remnawave Node](#remnawave-node) · [Лицензия](LICENSE)
 
-## Fork features
+## Как блокировать торренты у обычных пользователей и не трогать трафик моста
 
-- **BitTorrent detection** recognizes TCP handshakes, HTTP trackers, uTP connection requests, DHT messages and UDP tracker connections.
-- **HTTP sniffing** extracts the host, request path and headers for routing.
-- **Stable outbound selection** uses the `userHash` strategy to assign an exit by account email.
-- **Geodata** comes from [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat).
-- **REALITY** supports `requireMlkem768`, which defaults to `false`.
-- **VLESS and Trojan** allow outbound connections without transport encryption.
-- **Linux releases** include binaries and checksums for x86-64 and ARM64.
+Допустим, на выходной ноде у вас два входа. К `users-in` подключаются обычные пользователи, каждый со своим ключом. На `bridge-in` приходит трафик с других нод. У каждой из них своя учётка, а за ней могут сидеть десятки людей.
 
-### BitTorrent routing
+Если один человек запустит раздачу, метку может получить весь мост. Поэтому я бы проверял торренты на первой ноде, пока ещё видно, кто именно подключился. Тогда на выходной ноде достаточно проверять только `users-in`.
 
-Enable payload sniffing on the inbound with `"sniffing": { "enabled": true }` and keep `metadataOnly` off. To block BitTorrent only on selected inbounds, add a rule like this to `routing.rules` before your catch-all rule. Replace `public-in` with your inbound tag and `BLOCK` with the tag of your blocking outbound.
+Эту схему можно попробовать на своём компьютере. Сохраните пример в `config.json`. Для наглядности здесь два SOCKS-входа на `127.0.0.1`. Порт `1080` пропускает обычные запросы и блокирует BitTorrent. Порт `1081` играет роль моста и пропускает весь трафик напрямую.
 
 ```json
-{ "inboundTag": ["public-in"], "protocol": ["bittorrent"], "outboundTag": "BLOCK" }
+{
+  "inbounds": [
+    {
+      "tag": "users-in",
+      "listen": "127.0.0.1",
+      "port": 1080,
+      "protocol": "socks",
+      "settings": { "udp": true },
+      "sniffing": { "enabled": true }
+    },
+    {
+      "tag": "bridge-in",
+      "listen": "127.0.0.1",
+      "port": 1081,
+      "protocol": "socks",
+      "settings": { "udp": true },
+      "sniffing": { "enabled": false }
+    }
+  ],
+  "outbounds": [
+    { "tag": "direct", "protocol": "freedom" },
+    { "tag": "BLOCK", "protocol": "blackhole" }
+  ],
+  "routing": {
+    "rules": [
+      {
+        "inboundTag": ["users-in"],
+        "protocol": ["bittorrent"],
+        "outboundTag": "BLOCK"
+      }
+    ]
+  }
+}
 ```
 
-The `bittorrent` rule matches direct signatures and both encrypted traffic indicators below.
+Если на ноде уже настроены входы, оставьте свои порты, протоколы и ключи. Перенесите настройки `sniffing` и правило из `routing.rules`. В `inboundTag` укажите теги тех входов, где хотите запретить торренты. В `outboundTag` впишите тег вашего выхода для блокировки или добавьте `BLOCK` из примера.
 
-| Protocol | When it matches |
-| --- | --- |
-| `bittorrent-cache` | The detector cannot identify a TCP connection, but it saw the same user send BitTorrent traffic to that IP and port in the last 10 minutes. |
-| `bittorrent-mse` | The detector saw strong BitTorrent evidence for the user in the last hour. A new TCP connection to an eligible public IP and port resembles an MSE/PE handshake. |
+**Поставьте правило выше общего маршрута на `direct` или балансировщик.** Ядро выбирает первое совпадение. В нашем примере всё, что не попало в `BLOCK`, уходит через `direct`, потому что он стоит первым в `outbounds`.
 
-**False positives are possible.** While a user is marked, `bittorrent-mse` can also match encrypted connections such as Shadowsocks, obfs4 and MTProto proxies.
+Перед запуском проверьте конфиг. В Linux сохраните скачанное ядро под именем `xray` и дайте ему право на запуск.
 
-The `inboundTag` filter limits where the rule applies. User marks and cached peers are shared across inbounds by account email, falling back to the client IP when no email is available.
+```sh
+chmod +x ./xray
+./xray run -test -c config.json
+```
 
-- **Browser requests.** HTTP requests with a `User-Agent` starting with `Mozilla/` neither mark the user nor add the destination to the peer cache.
+После `Configuration OK.` запустите `./xray run -c config.json`.
 
-### User-hashed outbound selection
+### Что меняют `inboundTag` и `sniffing`
 
-`userHash` maps the account’s case-sensitive `email` to a sorted list of outbound tags. The same email selects the same exit across connections and restarts while the tag list stays unchanged. Different accounts can share an exit. Adding, removing or renaming tags can change assignments.
+`inboundTag` ограничивает действие конкретного правила. Если на `bridge-in` нужен разбор доменов, там тоже можно включить `sniffing`. Блокировка выше по-прежнему коснётся только `users-in`, но ядро начнёт учитывать трафик моста при работе с метками и кэшем. Чтобы этого избежать, в примере на мосту стоит `"enabled": false`.
 
-Give each account a unique, nonempty email. In this example, the balancer selects outbounds whose tags start with `exit-`. Place the TCP/UDP rule after any rules that should take priority.
+На `users-in` оставьте `metadataOnly` выключенным. Иначе ядро не увидит содержимое пакетов. Писать `bittorrent` в `destOverride` не нужно. Его место — в `protocol` у правила маршрутизации.
+
+Фильтр распознаёт начало TCP-соединения BitTorrent, обращения к HTTP-трекерам, запросы на подключение по uTP, сообщения DHT и запросы к UDP-трекерам.
+
+Первый UDP-пакет может быть самым обычным, а уже второй — запросом к трекеру. UwURay продолжает проверять пакеты в обе стороны уже после выбора маршрута. Если первое подходящее правило по протоколу ведёт в `blackhole`, ядро отбрасывает только совпавший пакет. Остальной трафик на том же сокете продолжает идти. Если ядро пропустило начало обмена по uTP, по остальным пакетам оно не всегда узнает торрент.
+
+### Почему фильтр иногда задевает другой трафик
+
+Торрент-клиент может связаться с другим участником раздачи (пиром) по UDP, а затем открыть зашифрованное TCP-соединение. Чтобы узнать такой трафик, UwURay использует две подсказки. Обе попадают под правило `"protocol": ["bittorrent"]`.
+
+**`bittorrent-cache`** срабатывает, если ядро не распознало новое TCP-соединение, но за последние 10 минут уже видело у этого пользователя BitTorrent на том же IP и порту.
+
+**`bittorrent-mse`** срабатывает, если у пользователя есть метка, а начало нового TCP-соединения похоже на обмен ключами BitTorrent (MSE/PE). Проверка касается публичных IP. Порты ниже 1024 и ряд служебных портов ядро пропускает.
+
+Метка действует час. Чтобы её получить, достаточно, например, запроса к HTTP-трекеру с `info_hash` и `peer_id`. Одного запроса на подключение по uTP мало, а двух к разным адресатам за 10 секунд уже хватает. Если `User-Agent` начинается с `Mozilla/`, такой HTTP-запрос не ставит метку и не добавляет адрес в кэш.
+
+Первые пакеты Shadowsocks, obfs4 и MTProto иногда выглядят похоже на MSE/PE. Если после запуска торрента у пользователя перестал работать, например, прокси для Telegram, я бы сначала проверил `bittorrent-mse`. Для проверки вставьте это правило **перед** правилом с `bittorrent`.
+
+```json
+{ "inboundTag": ["users-in"], "protocol": ["bittorrent-mse"], "outboundTag": "direct" }
+```
+
+Так соединения с меткой `bittorrent-mse` пойдут напрямую. Учтите, что вместе с ними пройдёт и часть зашифрованных торрентов. Остальные совпадения, включая `bittorrent-cache`, по-прежнему попадут в `BLOCK`. Если обычный трафик у вас идёт через другой выход, подставьте его тег вместо `direct`.
+
+Метки и кэш привязаны к `email` учётной записи. Если его нет, ядро берёт IP клиента. У двух входов с одним и тем же `email` история общая.
+
+## Как закрепить выход за пользователем с помощью `userHash`
+
+У Анны один профиль на телефоне и ноутбуке. Дома она сидит через Wi-Fi, в дороге переключается на мобильную сеть. Хочется, чтобы внешний IP при этом оставался прежним.
+
+Для этого задайте пользователю постоянный `email`, например `anna@example.org`. В VLESS это поле у клиента в `settings.clients`. Регистр важен. Другому пользователю задайте отдельный `email`.
+
+`userHash` сортирует теги выходов и по `email` выбирает один из них. Перезапуск ядра на выбор не влияет. Несколько человек могут попасть на один сервер. А если добавить, убрать или переименовать выход, часть пользователей сменит сервер.
+
+Допустим, в `outbounds` уже есть `exit-de`, `exit-nl` и `direct`. В `selector` достаточно указать общий префикс `exit-`. Добавьте балансировщик в `routing.balancers`, а правило для TCP и UDP — в конец `routing.rules`, после блокировок и исключений.
 
 ```json
 {
@@ -48,7 +108,8 @@ Give each account a unique, nonempty email. In this example, the balancer select
       {
         "tag": "client-exits",
         "selector": ["exit-"],
-        "strategy": { "type": "userHash" }
+        "strategy": { "type": "userHash" },
+        "fallbackTag": "direct"
       }
     ],
     "rules": [
@@ -58,38 +119,71 @@ Give each account a unique, nonempty email. In this example, the balancer select
 }
 ```
 
-If users need a consistent public IP, choose exits with fixed addresses. `userHash` keeps the selected exit even if it goes offline.
+Если `email` пустой или под `exit-` не подошёл ни один тег, сработает `fallbackTag`. В этом примере трафик пойдёт напрямую. Так будет и с SOCKS-входами из первого примера, где нет авторизации. Если прямой выход нежелателен, замените `direct` на `BLOCK`. Без `fallbackTag` ядро использует выход по умолчанию.
 
-An explicit balancer override takes priority. If the email or pool is empty, UwURay uses `fallbackTag` when configured and otherwise uses the default outbound.
+**Если выбранный сервер упал, `fallbackTag` не поможет.** Автоматического переключения здесь нет. Вручную сменить выход можно через API балансировщика. Такой выбор имеет приоритет над `userHash`.
 
-Lua routing scripts can call `router.PickOutbound("client-exits", user)` with the `user` argument from `HandleRoute`.
+И ещё момент. Чтобы у Анны сохранялся внешний IP, у самого выходного сервера этот адрес должен быть постоянным.
+
+В Lua тот же балансировщик можно вызвать через `router.PickOutbound("client-exits", user)`. Передайте ему аргумент `user` из `HandleRoute`.
+
+## Маршрутизация по HTTP
+
+В обычном HTTP ядро видит метод, путь и заголовки запроса. Скажем, на `files.example.org` нужно блокировать только запросы `GET` к файлам в `/backup/`. Для этого в `routing.rules` перед общим маршрутом добавьте ещё одно правило.
+
+```json
+{
+  "inboundTag": ["users-in"],
+  "protocol": ["http"],
+  "attrs": {
+    "host": "(?i)^files[.]example[.]org(:[0-9]+)?$",
+    ":method": "^GET$",
+    ":path": "^/backup/"
+  },
+  "outboundTag": "BLOCK"
+}
+```
+
+В `attrs` используются регулярные выражения. Должны совпасть все три условия. Например, `GET /backup/copy.zip` на этом хосте попадёт в `BLOCK`, а `GET /photos/copy.zip` пройдёт. Учитывается первый запрос в соединении. В HTTPS путь и заголовки зашифрованы, так что там этот способ не сработает.
+
+## Что ещё есть в форке
+
+**REALITY.** По умолчанию `requireMlkem768` выключен. Если задать `"requireMlkem768": true` в серверном `streamSettings.realitySettings`, подключиться к прокси смогут только клиенты, которые предлагают `X25519MLKEM768` в начале TLS-соединения. Сначала проверьте, поддерживают ли это ваши клиенты.
+
+**VLESS и Trojan.** Если две ноды уже связаны защищённым туннелем, на выходе можно указать `"security": "none"` в `streamSettings`. Для VLESS добавьте `"encryption": "none"` рядом с `id` в настройках выхода, а на принимающей ноде — `"decryption": "none"` в `settings` входа. Оставьте `flow` пустым с обеих сторон. В этой схеме `xtls-rprx-vision` не работает.
+
+**Геоданные.** Форк берёт `geoip.dat` и `geosite.dat` из [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat). Для правил вроде `"ip": ["geoip:ru"]` нужен первый файл, для `"domain": ["geosite:cn"]` — второй. При ручной установке их проще всего положить рядом с `xray`.
 
 ## Remnawave Node
 
-Set `CUSTOM_CORE_URL` in the [Remnawave Node](https://github.com/remnawave/node) container’s environment. Choose the line for your server’s architecture.
+В [релизах UwURay](https://github.com/Gickrede-e/UwURay/releases/latest) лежат готовые сборки Linux и файлы `.dgst` с контрольными суммами. Ссылки ниже ведут на последний релиз. В ветке `main` уже могут быть изменения, которые в него ещё не вошли.
 
-**x86-64 (amd64)**
+На сервере с [Remnawave Node](https://github.com/remnawave/node) выполните `uname -m`. Выберите одну строку под свою архитектуру и добавьте её в список `environment` сервиса `remnanode` рядом с `NODE_PORT` и `SECRET_KEY`.
 
-```env
-CUSTOM_CORE_URL=https://github.com/Gickrede-e/UwURay/releases/latest/download/Xray-linux-64
+**x86_64 (amd64)**
+
+```yaml
+- CUSTOM_CORE_URL=https://github.com/Gickrede-e/UwURay/releases/latest/download/Xray-linux-64
 ```
 
-**ARM64 (aarch64)**
+**aarch64 (arm64)**
 
-```env
-CUSTOM_CORE_URL=https://github.com/Gickrede-e/UwURay/releases/latest/download/Xray-linux-arm64-v8a
+```yaml
+- CUSTOM_CORE_URL=https://github.com/Gickrede-e/UwURay/releases/latest/download/Xray-linux-arm64-v8a
 ```
 
-From the directory containing your Compose file, recreate the `remnanode` service and check its startup logs.
+Из каталога с файлом Compose пересоздайте контейнер и посмотрите логи.
 
 ```sh
 docker compose up -d --force-recreate remnanode
 docker compose logs -f remnanode
 ```
 
-## Donations
+При удачной загрузке в логе появится `custom core downloaded and installed successfully`, а следом — версия запущенного ядра.
 
-| Network | Assets | Address |
+## Поддержать проект
+
+| Сеть | Валюта | Адрес |
 | --- | --- | --- |
 | TRON | TRX, USDT | `TGJetncBrGCQmkwpz9hfWDX5wv89ia6WqY` |
 | TON | TON (GRAM), USDT | `UQA5x7v29RmYeBRIn_7ifX9Tk1HavjZJduiH8-oPe7tC6B4L` |
@@ -97,10 +191,10 @@ docker compose logs -f remnanode
 | Solana | SOL, USDT, USDC | `865FJALSh6rUxQAFyVAd3A6nfp22ZhwzZugG71q6phgL` |
 | Ethereum | ETH, USDT, USDC | `0x34cEC6fCE7F607D24191F606c23DDB72A3857BFc` |
 
-## Recommended tools
+## Полезные ссылки
 
 [![Remnawave](https://github.com/user-attachments/assets/a22d34ae-01ee-441c-843a-85356748ed1e)](https://docs.rw)
 
-## License
+## Лицензия
 
 [Mozilla Public License 2.0](LICENSE)
