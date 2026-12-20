@@ -53,7 +53,12 @@ func TestSnifferBitTorrentPeerCache(t *testing.T) {
 		t.Fatalf("expected bittorrent-cache, got %v, %v", r, err)
 	}
 
-	// the user is now marked: MSE-shaped TCP to a peer never seen before is recognized too, for this user only
+	// A marked user's MSE handshake to a new peer is recognized even with nine active IPs.
+	online, err := v.GetFeature(feature_stats.ManagerType()).(feature_stats.Manager).GetOrRegisterOnlineMap("user>>>" + user + ">>>online")
+	common.Must(err)
+	for i := range 9 {
+		online.AddIP(fmt.Sprint("192.0.2.", i+1))
+	}
 	handshake := make([]byte, 200)
 	rand.NewChaCha8([32]byte{1}).Read(handshake)
 	newPeer := net.TCPDestination(net.ParseAddress("203.0.113.78"), 40001)
@@ -65,20 +70,6 @@ func TestSnifferBitTorrentPeerCache(t *testing.T) {
 	}
 	if _, err := sniff(flow(user+"-other", newPeer), handshake, net.Network_TCP); err == nil {
 		t.Fatal("expected an unmarked user's encrypted flow to stay unknown")
-	}
-
-	// a key online from many addresses is shared: it may be marked, but MSE shape is not applied to it
-	shared := user + "-shared"
-	om, err := v.GetFeature(feature_stats.ManagerType()).(feature_stats.Manager).GetOrRegisterOnlineMap("user>>>" + shared + ">>>online")
-	common.Must(err)
-	for i := range 9 {
-		om.AddIP(fmt.Sprint("192.0.2.", i+1))
-	}
-	if _, err := sniff(flow(shared, net.UDPDestination(peer, 51413)), dht, net.Network_UDP); err != nil {
-		t.Fatalf("expected the shared key's DHT to be sniffed, got %v", err)
-	}
-	if _, err := sniff(flow(shared, newPeer), handshake, net.Network_TCP); err == nil {
-		t.Fatal("expected a shared key's encrypted flow to a new peer to stay unknown")
 	}
 
 	// content another sniffer may still recognize is not claimed by the cache
