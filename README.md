@@ -33,7 +33,6 @@ The `bittorrent` rule matches direct signatures and both encrypted traffic indic
 
 The `inboundTag` filter limits where the rule applies. User marks and cached peers are shared across inbounds by account email, falling back to the client IP when no email is available.
 
-- **Shared keys.** With `"statsUserOnline": true` in the user’s policy, accounts connected from more than eight IPs at once are exempt from `bittorrent-mse`.
 - **Browser requests.** HTTP requests with a `User-Agent` starting with `Mozilla/` neither mark the user nor add the destination to the peer cache.
 
 ### User-hashed outbound selection

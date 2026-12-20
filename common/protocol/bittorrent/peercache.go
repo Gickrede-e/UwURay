@@ -10,8 +10,6 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/stats"
 )
 
 // Recognition of encrypted BitTorrent, which no signature can see:
@@ -27,7 +25,6 @@ const (
 	userMarkTTL         = time.Hour        // how long a user caught with bittorrent stays marked
 	userMarkRefresh     = time.Minute      // a mark renewed more recently than this is not rewritten
 	weakEvidenceWindow  = 10 * time.Second // two weak hits to different targets within it count as strong
-	sharedKeyIPs        = 8                // a key online from more client IPs is shared by several people
 )
 
 // Not peers: shared address space (CGNAT), benchmarking (default fake DNS pool), IETF protocol assignments, reserved
@@ -244,21 +241,6 @@ func peerFromContext(ctx context.Context) (peerKey, bool) {
 	return peerKey{user: userFromContext(ctx), peer: netip.AddrPortFrom(addr, uint16(dest.Port))}, true
 }
 
-// sharedKey reports whether the user's key is online from more client IPs than one person uses.
-// It relies on the "statsUserOnline" policy; without it no key is considered shared.
-func sharedKey(ctx context.Context, user string) bool {
-	instance := core.FromContext(ctx)
-	if instance == nil {
-		return false
-	}
-	sm, _ := instance.GetFeature(stats.ManagerType()).(stats.Manager)
-	if sm == nil {
-		return false
-	}
-	om := sm.GetOnlineMap("user>>>" + user + ">>>online")
-	return om != nil && om.Count() > sharedKeyIPs
-}
-
 // RememberPeer records BitTorrent evidence and eligible peers for an identified user.
 func RememberPeer(ctx context.Context, h *SniffHeader) {
 	user := userFromContext(ctx)
@@ -304,8 +286,7 @@ func mseShaped(b []byte) bool {
 
 // SniffEncrypted recognizes a TCP flow of unknown content as bittorrent when it goes to a peer its user
 // recently talked bittorrent to, or when the user is marked and the flow is MSE/PE shaped.
-// MSE shape alone is no evidence (Shadowsocks, obfs4 and the like look the same), so it never marks anyone,
-// and it is not applied to shared keys.
+// MSE shape alone never marks a user because other encrypted protocols can look the same.
 func SniffEncrypted(ctx context.Context, b []byte) (*EncryptedHeader, error) {
 	k, ok := peerFromContext(ctx)
 	if !ok {
@@ -315,7 +296,7 @@ func SniffEncrypted(ctx context.Context, b []byte) (*EncryptedHeader, error) {
 	switch {
 	case cached:
 		return &EncryptedHeader{}, nil
-	case !marked || sharedKey(ctx, k.user):
+	case !marked:
 		return nil, errNotBittorrent
 	case len(b) < 96:
 		return nil, common.ErrNoClue // the first flight may still be arriving
